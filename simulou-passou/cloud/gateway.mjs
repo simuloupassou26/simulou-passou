@@ -6,6 +6,7 @@ import {createProductAuth} from './product-auth.mjs';
 import {paidAccess} from './access-policy.mjs';
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
 import {Readable} from 'node:stream';
+import {Buffer} from 'node:buffer';
 import {createApp} from '../server.mjs';
 import {seed} from '../seed.mjs';
 import {publicDemo} from '../sample-quiz.mjs';
@@ -51,6 +52,27 @@ export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowe
   const accountMailStatus=resendKey?createAccountMailStatus({fetchImpl,resendKey}):null;
   const digest=value=>createHash('sha256').update(value).digest();
   const workerAuth=digest('Bearer '+serviceKey);
+  // A project can issue equivalent service-role JWTs with different bytes.
+  // Validate another token's authority at the project's Data API, using a
+  // read-only RPC whose EXECUTE grant belongs exclusively to service_role.
+  const projectRef=new URL(supabaseUrl).hostname.match(/^([a-z0-9]{20})\.supabase\.(?:co|in)$/)?.[1];
+  const authorizedWorker=async req=>{
+    const authorization=req.headers.get('authorization')||'';
+    if(timingSafeEqual(digest(authorization),workerAuth))return true;
+    const token=authorization.match(/^Bearer ([A-Za-z0-9._-]{20,4096})$/i)?.[1];
+    if(!token)return false;
+    let claims;
+    try{claims=JSON.parse(Buffer.from(token.split('.')[1]||'','base64url').toString('utf8'));}catch{return false;}
+    if(claims?.role!=='service_role'||(projectRef&&claims.ref!==projectRef))return false;
+    try{
+      const proof=await supa('/rest/v1/rpc/sp_checkout_known',{method:'POST',key:publishableKey,token,
+        body:{p_provider:'sp-internal-auth-scope-check',p_mode:checkout.mode}});
+      return typeof proof==='boolean';
+    }catch(error){
+      if(error.status>=500)throw fault(503,'A autenticação do processo está temporariamente indisponível.');
+      return false;
+    }
+  };
   const mailKey=value=>createHash('sha256').update(serviceKey+'\n'+value).digest('hex');
   const reserveMail=async(email,client)=>{
     try{await rpc('sp_mail_reserve',{p_recipient:mailKey(email),p_client:client?mailKey(client):null});}
@@ -70,7 +92,7 @@ export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowe
     try{
       const url=new URL(req.url),path=url.pathname.replace(/^.*\/simulou-passou-api(?=\/)/,'').replace(/^\/simulou-passou(?=\/)/,'');
       if(path==='/api/internal/account-mail'&&req.method==='POST'){
-        if(!timingSafeEqual(digest(req.headers.get('authorization')||''),workerAuth))return finish({error:'Operação não autorizada.'},403);
+        if(!await authorizedWorker(req))return finish({error:'Operação não autorizada.'},403);
         if(!accountMail||!productAuth)throw fault(503,'Envio do produto indisponível.');
         const raw=await req.text();if(raw.length>1024)throw fault(413,'Conteúdo muito grande.');
         let input;try{input=JSON.parse(raw);}catch{throw fault(400,'Solicitação inválida.');}
@@ -83,18 +105,18 @@ export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowe
         catch(error){throw fault(503,'O envio do produto falhou.',error.mailError||error.code||'account_mail_failed');}
       }
       if(path==='/api/internal/product-auth/probe'&&req.method==='POST'){
-        if(!timingSafeEqual(digest(req.headers.get('authorization')||''),workerAuth))return finish({error:'Operação não autorizada.'},403);
+        if(!await authorizedWorker(req))return finish({error:'Operação não autorizada.'},403);
         if(!productAuth)return finish({error:'Isolamento indisponível.'},503);
         return finish(await productAuth.probe());
       }
       if(path==='/api/internal/purchase-mail/audit'&&req.method==='GET'){
-        if(!timingSafeEqual(digest(req.headers.get('authorization')||''),workerAuth))return finish({error:'Operação não autorizada.'},403);
+        if(!await authorizedWorker(req))return finish({error:'Operação não autorizada.'},403);
         const id=url.searchParams.get('order');
         if(!/^[0-9a-f-]{36}$/.test(id||''))return finish({error:'Pedido inválido.'},400);
         return finish(mailAudit?await mailAudit(id):{error:'mail_unavailable'});
       }
       if(path==='/api/internal/purchase-mail'&&req.method==='POST'){
-        if(!timingSafeEqual(digest(req.headers.get('authorization')||''),workerAuth))return finish({error:'Operação não autorizada.'},403);
+        if(!await authorizedWorker(req))return finish({error:'Operação não autorizada.'},403);
         if(!purchaseMail)return finish({error:'Envio indisponível.'},503);
         const orders=await rpc('sp_purchase_mail_claim',{p_mode:checkout.mode});
         const results=await Promise.all(orders.map(async order=>{
