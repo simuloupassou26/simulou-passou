@@ -23,4 +23,12 @@ A estrutura efetiva do banco e os dados serão transferidos separadamente. Os ar
 
 Antes de trocar a produção: conferir os dados e acessos, apontar o proxy ao projeto Supabase de destino, configurar os Secrets, ajustar Auth/callbacks, validar o remetente no Resend, instalar o envio agendado dos e-mails e atualizar o webhook do Asaas. Manter o sistema atual funcionando durante essa validação e fazer uma sincronização final dos pedidos antes da troca.
 
-A nova estrutura ainda precisa ser identificada e configurada nos painéis. Este pacote não altera o ambiente publicado.
+Destino: GitHub `simuloupassou26/simulou-passou`, branch `main`; Supabase `xtljarsgajzhdnaseyrs`, organização `simuloupassou26`; Resend `simuloupassou26`, domínio `simuloupassou.com.br`.
+
+Em 14/12/2026 foram restaurados 15 tabelas, 32 funções, 8 usuários Auth, 5 membros, 9 pedidos, 1.710 questões e 8 cópias do catálogo. As 15 tabelas conferem integralmente com a origem. A função `simulou-passou-api` foi publicada no novo Supabase. A produção ainda utiliza a estrutura anterior.
+
+A ativação depende de validar o DNS do Resend, criar a chave restrita ao domínio, configurar os Secrets de e-mail e pagamento, ajustar a autenticação de entrada da função, transferir os dois envelopes criptografados de e-mail para a chave do novo projeto, instalar os gatilhos e o agendamento, conferir Auth/callbacks, sincronizar alterações recentes e trocar a origem da hospedagem. Não executar uma troca parcial.
+
+`migration/01-schema.sql`, `02-functions.sql` e `03-triggers.sql` foram extraídos da estrutura efetiva da origem. Instalar os gatilhos somente após os dados. Os dados e scripts privados de restauração não fazem parte deste repositório.
+
+Para compilar via editor web: gerar o pacote com `npm run build:edge`, instalar `esbuild@0.25.12` em um diretório local de ferramentas, definir `SP_ESBUILD_ROOT` para esse diretório e executar `node migration/build-single-edge.mjs` na raiz. Verificar com `node migration/verify-edge-bundle.mjs`. O resultado fica em `simulou-passou/dist/simulou-passou-api/index.ts`.
