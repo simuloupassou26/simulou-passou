@@ -1,0 +1,251 @@
+export const isMarketPrep=id=>!['pqo-risco','pqo-liquidacao','pqo-custodia'].includes(id);
+
+export function cloudAuthPage(kind,{bar,brand,field,icon,hasSession,hasRecoveryKey}){
+  if(kind==='confirmar')return `${bar()}<main id="main" class="auth-page auth-recovery"><aside class="auth-story">${brand()}<div><div class="eyebrow" style="color:#cfb17b">Simulou Passou</div><h1>Seu espaço de simulação.</h1><p>Confirme seu e-mail para acessar sua conta do Simulou Passou.</p></div><p class="small">Simulou Passou</p></aside><section class="auth-panel"><div class="auth-card"><h1>Confirme seu e-mail</h1><p>Use o botão abaixo para concluir o cadastro no Simulou Passou. Isso não libera módulos pagos.</p><form data-form="confirm"><div class="form-error" role="alert"></div><button class="btn full" type="submit">Confirmar meu e-mail ${icon('arrow',15)}</button></form><div class="auth-links"><a href="#/cadastro">Solicitar novo cadastro</a><a href="#/entrar">Voltar ao login</a></div></div></section></main>`;
+  const register=kind==='cadastro',recover=kind==='recuperar',reset=kind==='redefinir';
+  const recovering=recover||reset;
+  const title=register?'Crie sua conta':recover?'Recupere sua senha':reset?'Defina uma nova senha':'Entre na sua conta';
+  const description=register?'Cadastre-se para acessar sua área de simulados.':recover?'Informe o e-mail cadastrado. Se a conta estiver ativa, você receberá um link de recuperação.':reset?'Use pelo menos 8 caracteres e confirme a nova senha.':'Acesse seus simulados, respostas e histórico.';
+  const submit=register?'Criar conta':recover?'Enviar link de recuperação':reset?'Salvar nova senha':'Entrar';
+  const passwordRules=register||reset?'required minlength="8" maxlength="128" autocomplete="new-password"':'required autocomplete="current-password"';
+  const fields=(register?field('name','Seu nome','','text','required autocomplete="name" maxlength="100"'):'')
+    +(!reset?field('email','E-mail','','email','required autocomplete="username" maxlength="254"'):'')
+    +(reset&&hasSession&&!hasRecoveryKey?field('currentPassword','Senha atual','','password','required autocomplete="current-password" maxlength="128"'):'')
+    +(!recover?field('password',reset?'Nova senha':'Senha','','password',passwordRules):'')
+    +(reset?field('passwordConfirm','Confirme a nova senha','','password',passwordRules):'');
+  const form=reset&&!hasSession&&!hasRecoveryKey
+    ? `<p>Abra o link de recuperação no seu e-mail para redefinir a senha.</p><a class="btn full" href="#/recuperar">Solicitar novo link</a>`
+    : `<p>${description}</p><form data-form="${register?'register':recover?'recover':reset?'reset':'login'}">${fields}<div class="form-error" role="alert"></div><button class="btn full" type="submit">${submit} ${icon('arrow',15)}</button></form>`;
+  const logo='<a href="#/" aria-label="Simulou Passou — início"><img class="auth-recovery-logo" src="./simulou-passou-logo.png" width="228" height="56" alt="Simulou Passou"></a>';
+  return `${bar()}<main id="main" class="auth-page${recovering?' auth-recovery':''}">
+    <aside class="auth-story">${recovering?logo:brand()}
+      <div><div class="eyebrow" style="color:#cfb17b">Simulou Passou</div>
+      <h1>${recovering?'Volte aos seus simulados.':'Pratique no seu ritmo.'}</h1>
+      <p>${recovering?'Recupere seu acesso e retome sua prática de onde parou.':'Faça simulados por certificação, revise o gabarito e retome de onde parou.'}</p></div>
+      <p class="small">Simulou Passou</p>
+    </aside>
+    <section class="auth-panel"><div class="auth-card">
+      <a class="auth-back" href="#/">${icon('left',15)} Página inicial</a>
+      ${recovering?`<div class="auth-recovery-icon" aria-hidden="true">${icon('lock',21)}</div><div class="eyebrow">Acesso à sua conta</div>`:''}
+      <h1>${title}</h1>${form}
+      <div id="recovery-result" aria-live="polite"></div>
+      <div class="auth-links">${recovering?'<a href="#/entrar">Voltar ao login</a>'+(reset&&(hasSession||hasRecoveryKey)?'<a href="#/recuperar">Solicitar novo link</a>':''):register?'<span>Já tem uma conta?</span><a href="#/entrar">Entrar</a>':'<a href="#/recuperar">Esqueci minha senha</a><a href="#/cadastro">Criar conta</a>'}</div>
+    </div></section></main>`;
+}
+const shortTrackName=track=>track.name.replace(/^PQO · /,'');
+const planBenefits=icon=>`<ul class="plan-inclusions">
+  <li>${icon('check',15)}<span>Simulados, gabaritos comentados e materiais do plano</span></li>
+  <li>${icon('check',15)}<span>Histórico, anotações e planejamento de estudos</span></li>
+  <li>${icon('check',15)}<span>Suporte</span></li>
+  <li>${icon('check',15)}<span>Área <strong>Opiniões</strong> para enviar sugestões e pedir revisão de questões à equipe</span></li>
+</ul>`;
+function planCourses(tracks,{E,icon}){
+  if(!tracks.length)return '';
+  return `<div class="plan-courses"><p class="plan-courses-label">${tracks.length} módulos incluídos</p>
+    <ul class="plan-course-chips" aria-label="Alguns módulos do pacote">${tracks.slice(0,4).map(track=>`<li>${E(shortTrackName(track))}</li>`).join('')}</ul>
+    <button type="button" class="plan-catalog-button" data-action="plan-catalog" aria-haspopup="dialog">Ver todos os ${tracks.length} módulos ${icon('right',14)}</button>
+  </div>`;
+}
+export function planCatalogDialog(data,{E,icon}){
+  const tracks=data.preparations.filter(p=>p.track==='pqo'&&p.status==='published'&&p.salesEnabled!==false&&isMarketPrep(p.id));
+  return `<div class="plan-catalog-dialog"><p>O pacote completo inclui estas ${tracks.length} trilhas. Acesso por seis meses após a confirmação do pagamento.</p>
+    <ol class="plan-catalog-list">${tracks.map(track=>{
+      const quizzes=data.quizzes.filter(q=>q.prepId===track.id&&q.status==='published');
+      const materials=data.materials.filter(m=>m.prepId===track.id);
+      return `<li><h3>${E(shortTrackName(track))}</h3><p>${quizzes.length} ${quizzes.length===1?'simulado':'simulados'}${materials.length?` · ${materials.length} ${materials.length===1?'material de apoio':'materiais de apoio'}`:''}</p></li>`;
+    }).join('')}</ol>
+    <h3>Também incluído no pacote</h3>${planBenefits(icon)}
+    <p class="plan-feedback-note">Seu feedback chega à equipe e ajuda a orientar as melhorias do simulador.</p></div>`;
+}
+export const planModuleField=(tracks,selected,select)=>select('prep','Qual módulo?',tracks.map(track=>[
+  track.id,shortTrackName(track),
+]),selected.id);
+
+function planContents(data,tracks,selected,backToPackage,{E,icon}){
+  const catalog=tracks.map(track=>({
+    ...track,
+    quizzes:data.quizzes.filter(quiz=>quiz.prepId===track.id),
+    materials:data.materials.filter(material=>material.prepId===track.id),
+  }));
+  if(!catalog.length)return '';
+  const contents=track=>{
+    const quizzes=track.quizzes.map(quiz=>{
+      const details=[quiz.count!=null?`${quiz.count} questões`:'',quiz.durationMinutes?`${quiz.durationMinutes} min`:''].filter(Boolean).join(' · ');
+      return `<li>${icon('list',16)}<div><span>${E(quiz.name)}</span>${details?`<small>${E(details)}</small>`:''}</div></li>`;
+    });
+    const materials=track.materials.map(material=>`<li>${icon('book',16)}<div><span>${E(material.title)}</span><small>Material de apoio</small></div></li>`);
+    const items=[...quizzes,...materials];
+    return items.length?`<ul class="pricing-items">${items.join('')}</ul>`:'<p class="small muted">Conteúdo a publicar.</p>';
+  };
+  const quizCount=catalog.reduce((total,track)=>total+track.quizzes.length,0);
+  return `<section class="pricing-catalog" aria-labelledby="pricing-catalog-title">
+    <header class="pricing-catalog-heading">
+      <div class="eyebrow">Simulados e materiais</div>
+      <h2 id="pricing-catalog-title">Veja o que você vai acessar</h2>
+    </header>
+    <section id="conteudo-individual" class="pricing-catalog-individual">
+      <h3>Conteúdo do plano individual</h3>
+      <div aria-live="polite">
+        ${catalog.map(track=>`<div class="pricing-track-preview" data-plan-module="${E(track.id)}"${track.id===selected.id?'':' hidden'}>
+          <h4>${E(shortTrackName(track))}</h4>
+          ${contents(track)}
+        </div>`).join('')}
+      </div>
+    </section>
+    <section id="conteudo-pacote" class="pricing-catalog-bundle">
+      <div class="pricing-bundle-heading">
+        <div class="eyebrow">Pacote completo</div>
+        <h3>Todos os simulados e materiais</h3>
+        <p>${catalog.length} ${catalog.length===1?'trilha':'trilhas'} · ${quizCount} ${quizCount===1?'simulado':'simulados'}. Confira o conteúdo de cada trilha.</p>
+      </div>
+      <details class="pricing-bundle-details"><summary>Explorar as ${catalog.length} trilhas do pacote</summary><ul class="pricing-catalog-grid">${catalog.map(track=>`<li class="pricing-track">
+        <h4>${E(shortTrackName(track))}</h4>
+        ${contents(track)}
+      </li>`).join('')}</ul></details>
+      ${backToPackage}
+    </section>
+  </section>`;
+}
+
+export function planComparison({data,tracks,selected,prices,actions,money,icon,E,selectedOffer,backToPackage}){
+  const plans=[
+    {id:'module',label:'Individual',title:'Um módulo',scope:'Seis meses de acesso aos simulados e materiais da trilha escolhida.'},
+    {id:'all',label:'Pacote completo',title:'Todos os módulos',scope:'Seis meses de acesso aos simulados e materiais de todo o catálogo.'},
+  ];
+  return `<div class="pricing-comparison">
+    <div class="pricing-grid">${plans.map(plan=>`
+      <article id="preco-${plan.id}" class="pricing-card pricing-card--${plan.id}${selectedOffer===plan.id?' is-selected':''}" aria-labelledby="plan-${plan.id}-title">
+        <div class="pricing-label">${plan.label}</div>
+        <h3 id="plan-${plan.id}-title">${plan.title}</h3>
+        <p class="pricing-price">${money(prices[plan.id])}</p>
+        <p class="pricing-scope">${plan.scope}</p>
+        <p class="plan-access-note">A partir da confirmação do pagamento · pagamento único</p>
+        ${plan.id==='all'?planCourses(tracks,{E,icon}):selected?`<a class="pricing-details-link" href="#conteudo-individual" data-scroll="conteudo-individual">Ver conteúdo do módulo ${icon('right',12)}</a>`:''}
+        ${planBenefits(icon)}
+        ${actions[plan.id]}
+      </article>`).join('')}</div>
+    <p class="pricing-payment">Pagamento único · Pix ou cartão</p>
+    <div class="pricing-benefits">
+      <h3>Incluído nos dois planos</h3>
+      <p>Estude pelo celular ou computador. Na área Opiniões, compartilhe sua experiência com a equipe e ajude a orientar as melhorias do simulador.</p>
+    </div>
+    ${selected?planContents(data,tracks,selected,backToPackage,{E,icon}):''}
+  </div>`;
+}
+
+export function cloudCheckout(data,{bar,brand,link,notice,E,select,money,icon},query){
+  const choices=data.preparations.filter(p=>p.track==='pqo'&&p.status==='published'&&p.salesEnabled!==false&&isMarketPrep(p.id));
+  const prep=query.get('prep');
+  const selected=(query.has('pagamento')?data.preparations:choices).find(p=>p.id===prep)||(!prep?choices[0]:null);
+  const offer=query.get('offer')==='all'?'all':'module';
+  const all=offer==='all';
+  const prices=data.offers||{module:3990,all:6990};
+  const owns=plan=>!!data.user&&(data.user.allModules===true
+    ||(plan==='module'&&data.user.moduleIds?.includes(selected?.id)===true)
+    ||(data.user.allModules===undefined&&data.user.hasAccess));
+  const feedback=query.get('pagamento');
+  const guest=data.guestCheckoutEnabled&&!data.user;
+  const guestReturn=guest&&feedback==='retorno';
+  let status='';
+  if(guestReturn){
+    status=`${notice('Entre ou crie sua conta com o mesmo e-mail informado na compra. O acesso aparece assim que o pagamento e o e-mail forem confirmados.')}
+      <div class="actions">
+        <button type="button" class="btn" data-action="checkout-account" data-destination="cadastro">Criar conta para acessar</button>
+        <button type="button" class="btn secondary" data-action="checkout-account" data-destination="entrar">Já tenho conta</button>
+      </div>`;
+  }else if(feedback==='retorno'){
+    status=owns(offer)?notice('Pagamento confirmado. Seu acesso está liberado.')
+      :`${notice('Aguardando a confirmação do pagamento. Confira se entrou com o mesmo e-mail informado na compra.')}
+        <button type="button" class="btn secondary" data-action="retry">Atualizar situação</button>`;
+  }else if(feedback==='cancelado'){
+    status=notice('A sessão de pagamento foi encerrada. Você pode iniciar outra quando quiser.');
+  }
+  const header=`${bar()}<header class="public-header">${brand()}${link(data.user?'Meu painel':'Entrar',data.user?'#/inicio':'#/entrar','secondary compact')}</header>`;
+  const bundleUrl='#/checkout?offer=all';
+  if(!query.has('offer')&&!prep&&!feedback){
+    const comparison=selected?planComparison({data,tracks:choices,selected,prices,money,icon,E,actions:{
+      module:`<div class="pricing-action pricing-picker" data-pricing-picker>${planModuleField(choices,selected,select)}${link('Comprar módulo','#/checkout?offer=module&prep='+encodeURIComponent(selected.id),'pricing-cta')}</div>`,
+      all:link('Comprar pacote',bundleUrl,'pricing-cta pricing-action'),
+    },backToPackage:link('Comprar pacote · '+money(prices.all),bundleUrl,'pricing-bundle-cta')})
+      :notice('O catálogo estará disponível em breve.');
+    return `${header}<main id="main" class="public-wrap pricing-page">
+      <div class="pricing-heading"><h1>Escolha seu acesso</h1><p>Compare os planos e escolha quais simulados quer liberar.</p></div>${comparison}
+    </main>`;
+  }
+
+  const back=`<a class="back-link" href="#/checkout">${icon('left',15)} Voltar aos planos</a>`;
+  if(!selected)return `${header}<main id="main" class="public-wrap purchase-page">${back}${notice('Esse módulo não está disponível. Volte aos planos para escolher outro.')}</main>`;
+  const title=all?'Pacote completo':selected.name;
+  const quizCount=data.quizzes.filter(q=>q.status==='published'&&(all?choices.some(p=>p.id===q.prepId):q.prepId===selected.id)).length;
+  const active=owns(offer);
+  const goTo=all?'#/simulados':'#/simulados?prep='+encodeURIComponent(selected.id);
+  const form=`<form class="purchase-form" data-form="checkout-select">
+    <input type="hidden" name="offer" value="${offer}"><input type="hidden" name="prep" value="${E(selected.id)}">
+    <section aria-labelledby="purchase-contact-title">
+      <h2 id="purchase-contact-title">Seus dados</h2>
+      <div class="field"><label for="purchase-name">Nome completo</label><input id="purchase-name" name="name" autocomplete="name" required minlength="2" maxlength="100" value="${E(data.user?.name||'')}"></div>
+      <div class="purchase-contact-grid">
+        <div class="field"><label for="purchase-email">E-mail</label><input id="purchase-email" name="email" type="email" autocomplete="email" required maxlength="254" value="${E(data.user?.email||'')}" ${data.user?'readonly':''} aria-describedby="purchase-email-help"></div>
+        <div class="field"><label for="purchase-phone">Telefone com DDD</label><input id="purchase-phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="(11) 99999-9999" required maxlength="25"></div>
+      </div>
+      <p class="purchase-help" id="purchase-email-help">Use este e-mail para acessar seus simulados depois da compra.</p>
+    </section>
+    <fieldset class="purchase-methods">
+      <legend>Forma de pagamento</legend>
+      <label class="purchase-method"><input type="radio" name="method" value="PIX" required checked><span><strong>Pix</strong><small>QR Code ou Pix Copia e Cola</small></span></label>
+      <label class="purchase-method"><input type="radio" name="method" value="CREDIT_CARD" required><span><strong>Cartão de crédito</strong><small>Pagamento à vista</small></span></label>
+    </fieldset>
+    <div class="form-error" role="alert"></div>
+    <button class="btn full purchase-pay" type="submit">Ir para o pagamento ${icon('arrow',16)}</button>
+    <p class="purchase-secure">${icon('lock',15)} Pagamento processado pelo Asaas</p>
+  </form>`;
+  const payment=feedback==='retorno'?status+(active?link('Abrir simulados',goTo,'full'):'')
+    :active?notice('Este acesso já está liberado para a sua conta.')+link('Abrir simulados',goTo,'full')
+    :!data.checkoutEnabled?notice('Compras indisponíveis no momento.')
+    :(!data.user&&!guest)?link('Entrar para continuar','#/entrar','full')
+    :(status?'<div class="purchase-feedback">'+status+'</div>':'')+form;
+  return `${header}<main id="main" class="public-wrap purchase-page">
+    ${back}
+    <h1>${feedback==='retorno'?'Acompanhe seu pedido':'Finalize sua compra'}</h1>
+    <div class="purchase-layout">
+      <aside class="purchase-summary" aria-labelledby="purchase-summary-title">
+        <h2 id="purchase-summary-title">Resumo do pedido</h2>
+        <div class="purchase-product"><span class="purchase-product-icon">${icon('book',23)}</span><div><span>Simulou Passou</span><h3>${E(title)}</h3></div></div>
+        <p>${all?`Todos os módulos · ${quizCount} simulados`:'Acesso ao módulo selecionado'} · seis meses de acesso</p>
+        <p class="plan-access-note">O prazo começa na confirmação do pagamento.</p>
+        ${all?planCourses(choices,{E,icon}):''}
+        ${planBenefits(icon)}
+        <div class="purchase-total"><div><strong>Total</strong><small>Pagamento único</small></div><strong>${money(prices[offer])}</strong></div>
+      </aside>
+      <section class="purchase-panel" aria-label="Pagamento">${payment}</section>
+    </div>
+  </main>`;
+}
+export function cloudLegal(kind){
+  return kind==='privacy'?`<p>O Simulou Passou é um módulo da Logos IA. O cadastro utiliza seu nome e e-mail para identificar a conta e enviar mensagens de confirmação e recuperação de acesso.</p><p>Em uma compra, usamos seu nome, telefone e e-mail para identificar o pedido e liberar seu acesso. O Asaas processa o pagamento.</p><p>Anotações, planejamento, registros de foco e tentativas são salvos na sua conta. O navegador também mantém rascunhos temporários para recuperar alterações durante uma interrupção de conexão. Administradores do módulo gerenciam acessos, conteúdo e correções de provas; as telas administrativas não exibem suas notas pessoais.</p><p>A infraestrutura utiliza Supabase para autenticação e armazenamento e a hospedagem da Logos para servir a aplicação. A senha é processada pelo serviço de autenticação; ela não aparece nas telas de administração.</p><p>Para tratar de acesso, correção ou exclusão de dados, utilize os canais oficiais da Logos IA. O aviso completo com identificação do responsável e canal específico será apresentado antes da abertura de vendas.</p>`:`<p>O módulo individual custa R$ 39,90 e o pacote com todos os módulos custa R$ 69,90. Os dois planos oferecem seis meses de acesso a partir da confirmação do pagamento, mediante pagamento único, sem renovação automática.</p><p>O catálogo atual contém exemplos demonstrativos. Ele não representa uma preparação completa, um vínculo com certificadoras ou garantia de aprovação. As porcentagens hipotéticas da calculadora são inventadas para demonstração e não estimam sua chance real no exame.</p><p>Os simulados podem ter regras próprias de duração, revisão e limite de tentativas. Consulte essas regras antes de iniciar. A validade de cada compra é informada na confirmação enviada por e-mail e no perfil. O conteúdo pago é bloqueado no vencimento. Consulte suas compras na área de membros para solicitar cancelamento.</p>`;
+}
+export function cloudAccount(data,h){
+  const {heading,field,E,notice,button,link}=h,u=data.user;
+  const expiry=u.accessExpiresAt?new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'long',timeStyle:'short'}).format(new Date(u.accessExpiresAt)):null;
+  const status=u.role==='master'?'Você tem administração do Simulou Passou.':u.accessExpired?'Seu período de acesso terminou. Os simulados e materiais pagos estão bloqueados.':u.allModules?'Seu acesso a todos os módulos está liberado.':u.hasAccess?'Módulos liberados: '+data.preparations.filter(p=>u.moduleIds?.includes(p.id)).map(p=>p.name).join(', ')+'.':'Seu acesso aos simulados ainda depende da confirmação da compra.';
+  return `${heading('Meu perfil','Sua conta e seu acesso.','Atualize seus dados, acompanhe a validade e escolha sua senha.')}<div class="account-grid">
+    <section class="card"><h3>Dados pessoais</h3><form data-form="profile">${field('name','Nome',u.name,'text','required autocomplete="name" maxlength="100"')}${field('email','E-mail de login',u.email,'email','disabled')}<p class="fine">Use este e-mail para entrar na comunidade Simulou Passou.</p><div class="form-error" role="alert"></div><button class="btn" type="submit">Salvar alterações</button></form></section>
+    <section class="card"><h3>Seu acesso</h3>${notice(E(status))}${expiry?`<p><strong>${u.accessExpired?'Acesso encerrado em':'Acesso válido até'}</strong><br><time datetime="${E(u.accessExpiresAt)}">${E(expiry)}</time> · horário de Brasília</p><p class="fine">O conteúdo pago é bloqueado automaticamente na data de vencimento indicada acima.</p>`:''}<p>Suas anotações e seu histórico continuam vinculados à sua conta.</p>${!u.hasAccess&&data.checkoutEnabled?link(u.accessExpired?'Renovar acesso':'Ver acesso','#/checkout','compact'):''}<div class="actions">${link(u.hasAccess?'Meus simulados':'Meu painel',u.hasAccess?'#/simulados':'#/inicio','secondary compact')}${button('Sair','logout','secondary compact')}</div></section>
+    <section class="card" id="alterar-senha"><h3>Alterar senha</h3><p>Você pode substituir a senha provisória ou trocar sua senha pessoal aqui.</p><form data-form="reset">${field('currentPassword','Senha atual','','password','required autocomplete="current-password" maxlength="128"')}${field('password','Nova senha','','password','required minlength="8" maxlength="128" autocomplete="new-password"')}${field('passwordConfirm','Confirme a nova senha','','password','required minlength="8" maxlength="128" autocomplete="new-password"')}<p class="fine">Use de 8 a 128 caracteres. Depois de salvar, entre novamente com a nova senha.</p><div class="form-error" role="alert"></div><button class="btn" type="submit">Salvar nova senha</button></form>${link('Esqueci minha senha atual','#/recuperar','secondary compact')}</section>
+    <section class="card"><h3>Compras e cancelamento</h3><p>Consulte suas compras e solicite o cancelamento. O acesso vinculado à compra é encerrado após a confirmação do estorno pelo meio de pagamento.</p>${button('Ver minhas compras','cloud-purchases','secondary compact')}</section>
+  </div>`;
+}
+export function cloudAdminOverview(d,h,checkoutEnabled){
+  const {stat,link,notice}=h;
+  return `<div class="grid-3 stats">${stat('Contas no módulo',d.users.length,'Contas que já acessaram o Simulou Passou','user')}${stat('Simulados publicados',d.quizzes.filter(q=>q.status==='published').length,'Catálogo disponível para contas liberadas','book')}${stat('Correções pendentes',d.pending.length,'Respostas discursivas aguardando avaliação','edit')}</div><div class="grid-2"><section class="card"><h3>Administre o catálogo</h3><p>Gerencie trilhas, materiais, questões e regras de cada simulado.</p><div class="actions">${link('Conteúdo a enviar','#/admin/conteudo','secondary compact')}${link('Gerenciar simulados','#/admin/simulados','secondary compact')}</div></section><section class="card"><h3>Acesso e acompanhamento</h3><p>Gerencie as contas do módulo, libere acessos e acompanhe as tentativas. As permissões são verificadas no servidor e não dependem de botões de demonstração.</p>${notice(checkoutEnabled?'Compras disponíveis via Pix e cartão.':'As vendas ainda estão desativadas.')}<div class="actions">${link('Contas e acessos','#/admin/alunos','secondary compact')}${link('Correções','#/admin/correcoes','secondary compact')}</div></section></div>`;
+}
+export function cloudPayments(data,checkoutEnabled,{notice,link,E,date,money,badge}){
+  const states={pending:'Pendente',paid:'Confirmado',refunded:'Estornado',cancelled:'Cancelado',declined:'Recusado'};
+  const orders=[...data.orders].sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+  return `<div class="page-heading"><div class="eyebrow">Financeiro do módulo</div><h2>${checkoutEnabled?'Pagamentos':'Vendas ainda não habilitadas'}</h2></div>
+  <section class="card">${!checkoutEnabled?notice('O checkout está fechado para novas compras.'):''}
+  ${orders.length?`<div class="table-wrap"><table><thead><tr><th>Aluno</th><th>Data</th><th>Valor</th><th>Situação</th><th>Ambiente</th></tr></thead><tbody>
+    ${orders.map(order=>`<tr><td>${E(data.users.find(user=>user.id===order.userId)?.name||'Aluno')}</td><td>${date(order.createdAt)}</td><td>${money(order.amount)}</td><td>${badge(states[order.status]||'Indefinido',order.status==='paid'?'green':'gray')}</td><td>${order.providerMode==='sandbox'?'Teste Asaas':'Produção'}</td></tr>`).join('')}
+  </tbody></table></div>`:'<p>Nenhum pedido registrado.</p>'}
+  ${link('Gerenciar acessos','#/admin/alunos','secondary compact')} <button class="btn secondary compact" data-action="cloud-refund-admin">Solicitações de cancelamento</button></section>`;
+}
