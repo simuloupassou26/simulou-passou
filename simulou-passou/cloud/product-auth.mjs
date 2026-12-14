@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import {createAccountMail} from './branded-mail.mjs';
+import {createAccountMail,productMailIdentity} from './branded-mail.mjs';
 import {sealProductCookie,openProductCookie} from './auth-links.mjs';
 
 // Supabase still owns password hashing and sessions. The private mapping keeps
@@ -63,7 +63,7 @@ export function createProductAuth({supa,rpc,publishableKey,fault,serviceKey,base
         fetchImpl:async(url,request)=>{
           const message=JSON.parse(request.body);
           checks.mailTemplate=url==='https://api.resend.com/emails'&&message.to?.[0]===recipient
-            &&message.from==='Simulou Passou <simuloupassou@logosiabrasil.com>'&&message.html.includes('/#/redefinir?chave=sp1.');
+            &&message.from===productMailIdentity.from&&message.html.includes('/#/redefinir?chave=sp1.');
           return new Response(JSON.stringify({id:'diagnostic-capture'}),{status:200});
         }});
       await captureMail({email:recipient,authEmail:account.authEmail});

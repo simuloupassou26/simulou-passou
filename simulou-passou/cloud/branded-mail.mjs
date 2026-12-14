@@ -2,9 +2,15 @@ import {sealPurchaseMessage,openPurchaseMessage} from './purchase-snapshot.mjs';
 import {signAuthLink,openAuthLink} from './auth-links.mjs';
 export {recoveryKeyPattern} from './auth-links.mjs';
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const sender='simuloupassou@logosiabrasil.com';
-const support='suporte@logosiabrasil.com';
+function mailAddress(name,fallback){
+  const value=String(globalThis.Deno?.env?.get(name)??globalThis.process?.env?.[name]??fallback).trim().toLowerCase();
+  if(value.length>254||!/^[-a-z0-9.!#$%&'*+/=?^_`{|}~]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/.test(value))throw new Error('Invalid '+name);
+  return value;
+}
+const sender=mailAddress('SP_MAIL_SENDER','simuloupassou@logosiabrasil.com');
+const support=mailAddress('SP_MAIL_SUPPORT','suporte@logosiabrasil.com');
 const from='Simulou Passou <'+sender+'>';
+export const productMailIdentity=Object.freeze({sender,support,from});
 const normalize=email=>String(email||'').trim().toLowerCase();
 function assertProductMessage(message,{baseUrl,email,purchase=false,serviceKey,now}){
   const legacyFrom='Simulou Passou <'+support+'>';
