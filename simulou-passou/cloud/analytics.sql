@@ -1,0 +1,307 @@
+-- First-party, privacy-minimized funnel analytics for Simulou Passou.
+-- Browser events are diagnostic. Revenue events are emitted by the order trigger.
+
+create table if not exists simulou_passou_private.analytics_events (
+  event_id uuid primary key,
+  session_id uuid not null,
+  event_name text not null check (event_name in (
+    'page_view','section_view','cta_click','view_item','begin_checkout',
+    'checkout_submit','add_payment_info','payment_return','checkout_created',
+    'purchase','payment_cancelled','payment_refunded'
+  )),
+  occurred_at timestamptz not null default now(),
+  client_at timestamptz not null default now(),
+  path text not null default '/',
+  section_id text,
+  cta_id text,
+  offer text check (offer is null or offer in ('module','all')),
+  prep_id text,
+  device_class text check (device_class is null or device_class in ('mobile','tablet','desktop')),
+  viewport_bucket text,
+  referrer_host text,
+  utm_source text,
+  utm_medium text,
+  utm_campaign text,
+  utm_content text,
+  utm_term text,
+  meta_campaign_id text,
+  meta_adset_id text,
+  meta_ad_id text,
+  fbclid_present boolean not null default false,
+  variant text,
+  order_id uuid references simulou_passou_private.orders(id),
+  revenue_cents integer check (revenue_cents is null or revenue_cents >= 0),
+  check (length(path) between 1 and 240 and left(path,1)='/'),
+  check (section_id is null or length(section_id) between 1 and 80),
+  check (cta_id is null or length(cta_id) between 1 and 100),
+  check (prep_id is null or length(prep_id) between 1 and 80),
+  check (viewport_bucket is null or length(viewport_bucket) between 1 and 30),
+  check (referrer_host is null or length(referrer_host) between 1 and 253),
+  check (utm_source is null or length(utm_source) between 1 and 160),
+  check (utm_medium is null or length(utm_medium) between 1 and 160),
+  check (utm_campaign is null or length(utm_campaign) between 1 and 200),
+  check (utm_content is null or length(utm_content) between 1 and 200),
+  check (utm_term is null or length(utm_term) between 1 and 200),
+  check (meta_campaign_id is null or meta_campaign_id ~ '^[0-9]{5,32}$'),
+  check (meta_adset_id is null or meta_adset_id ~ '^[0-9]{5,32}$'),
+  check (meta_ad_id is null or meta_ad_id ~ '^[0-9]{5,32}$'),
+  check (variant is null or length(variant) between 1 and 80)
+);
+
+create table if not exists simulou_passou_private.analytics_attribution (
+  order_id uuid primary key references simulou_passou_private.orders(id),
+  session_id uuid not null,
+  linked_at timestamptz not null default now(),
+  path text not null default '/checkout',
+  device_class text check (device_class is null or device_class in ('mobile','tablet','desktop')),
+  viewport_bucket text,
+  referrer_host text,
+  utm_source text,
+  utm_medium text,
+  utm_campaign text,
+  utm_content text,
+  utm_term text,
+  meta_campaign_id text,
+  meta_adset_id text,
+  meta_ad_id text,
+  fbclid_present boolean not null default false,
+  variant text
+);
+
+alter table simulou_passou_private.analytics_events enable row level security;
+alter table simulou_passou_private.analytics_attribution enable row level security;
+revoke all on simulou_passou_private.analytics_events,simulou_passou_private.analytics_attribution from public,anon,authenticated;
+grant select,insert on simulou_passou_private.analytics_events to service_role;
+grant select,insert on simulou_passou_private.analytics_attribution to service_role;
+
+create index if not exists analytics_events_occurred_idx
+  on simulou_passou_private.analytics_events (occurred_at desc);
+create index if not exists analytics_events_event_occurred_idx
+  on simulou_passou_private.analytics_events (event_name,occurred_at desc);
+create index if not exists analytics_events_session_occurred_idx
+  on simulou_passou_private.analytics_events (session_id,occurred_at desc);
+create index if not exists analytics_events_campaign_occurred_idx
+  on simulou_passou_private.analytics_events (utm_campaign,occurred_at desc)
+  where utm_campaign is not null;
+create unique index if not exists analytics_events_order_state_uidx
+  on simulou_passou_private.analytics_events (event_name,order_id)
+  where order_id is not null and event_name in ('checkout_created','purchase','payment_cancelled','payment_refunded');
+
+create or replace function public.sp_analytics_ingest(p_events jsonb)
+returns integer
+language plpgsql
+security invoker
+set search_path=''
+as $$
+declare accepted integer:=0;
+begin
+  if jsonb_typeof(p_events)<>'array' or jsonb_array_length(p_events) not between 1 and 20 then
+    raise exception 'Invalid analytics batch' using errcode='22023';
+  end if;
+
+  with incoming as (
+    select * from jsonb_to_recordset(p_events) as e(
+      event_id uuid,session_id uuid,event_name text,client_at timestamptz,path text,
+      section_id text,cta_id text,offer text,prep_id text,device_class text,
+      viewport_bucket text,referrer_host text,utm_source text,utm_medium text,
+      utm_campaign text,utm_content text,utm_term text,meta_campaign_id text,
+      meta_adset_id text,meta_ad_id text,fbclid_present boolean,variant text
+    )
+  ), allowed as (
+    select i.* from incoming i
+    where i.event_id is not null and i.session_id is not null
+      and i.event_name in ('page_view','section_view','cta_click','view_item','begin_checkout','checkout_submit','add_payment_info','payment_return')
+      and length(i.path) between 1 and 240 and left(i.path,1)='/'
+      and (select count(*) from simulou_passou_private.analytics_events current
+        where current.session_id=i.session_id and current.occurred_at>now()-interval '1 hour')<240
+  )
+  insert into simulou_passou_private.analytics_events(
+    event_id,session_id,event_name,client_at,path,section_id,cta_id,offer,prep_id,
+    device_class,viewport_bucket,referrer_host,utm_source,utm_medium,utm_campaign,
+    utm_content,utm_term,meta_campaign_id,meta_adset_id,meta_ad_id,fbclid_present,variant
+  )
+  select event_id,session_id,event_name,
+    case when client_at between now()-interval '1 day' and now()+interval '5 minutes' then client_at else now() end,
+    path,section_id,cta_id,offer,prep_id,device_class,viewport_bucket,referrer_host,
+    utm_source,utm_medium,utm_campaign,utm_content,utm_term,meta_campaign_id,
+    meta_adset_id,meta_ad_id,coalesce(fbclid_present,false),variant
+  from allowed
+  on conflict (event_id) do nothing;
+
+  get diagnostics accepted=row_count;
+  return accepted;
+end;
+$$;
+
+create or replace function public.sp_analytics_link_order(p_order uuid,p_context jsonb)
+returns boolean
+language plpgsql
+security invoker
+set search_path=''
+as $$
+declare item simulou_passou_private.orders%rowtype;
+declare attribution simulou_passou_private.analytics_attribution%rowtype;
+declare session_text text:=p_context->>'session_id';
+begin
+  if session_text is null or session_text !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' then return false; end if;
+  select * into item from simulou_passou_private.orders where id=p_order and provider_mode='production';
+  if not found then return false; end if;
+
+  insert into simulou_passou_private.analytics_attribution(
+    order_id,session_id,path,device_class,viewport_bucket,referrer_host,utm_source,
+    utm_medium,utm_campaign,utm_content,utm_term,meta_campaign_id,meta_adset_id,
+    meta_ad_id,fbclid_present,variant
+  ) values (
+    p_order,session_text::uuid,coalesce(nullif(p_context->>'path',''),'/checkout'),
+    nullif(p_context->>'device_class',''),nullif(p_context->>'viewport_bucket',''),
+    nullif(p_context->>'referrer_host',''),nullif(p_context->>'utm_source',''),
+    nullif(p_context->>'utm_medium',''),nullif(p_context->>'utm_campaign',''),
+    nullif(p_context->>'utm_content',''),nullif(p_context->>'utm_term',''),
+    nullif(p_context->>'meta_campaign_id',''),nullif(p_context->>'meta_adset_id',''),
+    nullif(p_context->>'meta_ad_id',''),coalesce((p_context->>'fbclid_present')::boolean,false),
+    nullif(p_context->>'variant','')
+  ) on conflict (order_id) do nothing;
+
+  select * into attribution from simulou_passou_private.analytics_attribution where order_id=p_order;
+  insert into simulou_passou_private.analytics_events(
+    event_id,session_id,event_name,client_at,path,offer,prep_id,device_class,
+    viewport_bucket,referrer_host,utm_source,utm_medium,utm_campaign,utm_content,
+    utm_term,meta_campaign_id,meta_adset_id,meta_ad_id,fbclid_present,variant,order_id
+  ) values (
+    gen_random_uuid(),attribution.session_id,'checkout_created',now(),'/checkout',item.offer,item.prep_id,
+    attribution.device_class,attribution.viewport_bucket,attribution.referrer_host,
+    attribution.utm_source,attribution.utm_medium,attribution.utm_campaign,
+    attribution.utm_content,attribution.utm_term,attribution.meta_campaign_id,
+    attribution.meta_adset_id,attribution.meta_ad_id,attribution.fbclid_present,
+    attribution.variant,p_order
+  ) on conflict do nothing;
+  return true;
+end;
+$$;
+
+create or replace function simulou_passou_private.record_order_analytics()
+returns trigger
+language plpgsql
+security invoker
+set search_path=''
+as $$
+declare event_type text;
+declare attribution simulou_passou_private.analytics_attribution%rowtype;
+begin
+  if new.provider_mode<>'production' or new.status is not distinct from old.status then return new; end if;
+  event_type:=case new.status when 'paid' then 'purchase' when 'cancelled' then 'payment_cancelled' when 'refunded' then 'payment_refunded' end;
+  if event_type is null then return new; end if;
+  select * into attribution from simulou_passou_private.analytics_attribution where order_id=new.id;
+  insert into simulou_passou_private.analytics_events(
+    event_id,session_id,event_name,client_at,path,offer,prep_id,device_class,
+    viewport_bucket,referrer_host,utm_source,utm_medium,utm_campaign,utm_content,
+    utm_term,meta_campaign_id,meta_adset_id,meta_ad_id,fbclid_present,variant,
+    order_id,revenue_cents
+  ) values (
+    gen_random_uuid(),coalesce(attribution.session_id,new.id),event_type,now(),'/checkout',new.offer,new.prep_id,
+    attribution.device_class,attribution.viewport_bucket,attribution.referrer_host,
+    attribution.utm_source,attribution.utm_medium,attribution.utm_campaign,
+    attribution.utm_content,attribution.utm_term,attribution.meta_campaign_id,
+    attribution.meta_adset_id,attribution.meta_ad_id,coalesce(attribution.fbclid_present,false),
+    attribution.variant,new.id,case when event_type='purchase' then new.amount else 0 end
+  ) on conflict do nothing;
+  return new;
+end;
+$$;
+
+create or replace trigger sp_record_order_analytics
+  after update of status on simulou_passou_private.orders
+  for each row execute function simulou_passou_private.record_order_analytics();
+
+create or replace function public.sp_analytics_report(p_actor uuid,p_from timestamptz,p_to timestamptz)
+returns jsonb
+language plpgsql
+security invoker
+set search_path=''
+as $$
+declare report jsonb;
+begin
+  if not exists(select 1 from simulou_passou_private.administrators where user_id=p_actor) then
+    raise exception 'Administrator required' using errcode='42501';
+  end if;
+  if p_from is null or p_to is null or p_from>=p_to or p_to-p_from>interval '370 days' then
+    raise exception 'Invalid analytics range' using errcode='22023';
+  end if;
+
+  with scoped as (
+    select * from simulou_passou_private.analytics_events
+    where occurred_at>=p_from and occurred_at<p_to
+  ), sessions as (
+    select session_id,
+      bool_or(event_name='page_view') as visited,
+      bool_or(event_name='section_view' and section_id='planos') as pricing,
+      bool_or(event_name='cta_click') as clicked,
+      bool_or(event_name='begin_checkout') as began_checkout,
+      bool_or(event_name='checkout_created') as created_checkout,
+      bool_or(event_name='purchase') as purchased,
+      count(*) filter(where event_name='checkout_created')::integer as checkout_count,
+      count(*) filter(where event_name='purchase')::integer as purchase_count,
+      max(utm_source) filter(where utm_source is not null) as utm_source,
+      max(utm_medium) filter(where utm_medium is not null) as utm_medium,
+      max(utm_campaign) filter(where utm_campaign is not null) as utm_campaign,
+      max(utm_content) filter(where utm_content is not null) as utm_content,
+      max(meta_campaign_id) filter(where meta_campaign_id is not null) as meta_campaign_id,
+      max(meta_adset_id) filter(where meta_adset_id is not null) as meta_adset_id,
+      max(meta_ad_id) filter(where meta_ad_id is not null) as meta_ad_id,
+      max(device_class) filter(where device_class is not null) as device_class,
+      coalesce(sum(revenue_cents) filter(where event_name='purchase'),0)::bigint as revenue_cents
+    from scoped group by session_id
+  ), totals as (
+    select count(*)::integer as sessions,
+      count(*) filter(where pricing)::integer as pricing_sessions,
+      count(*) filter(where clicked)::integer as cta_sessions,
+      count(*) filter(where began_checkout)::integer as checkout_sessions,
+      coalesce(sum(checkout_count),0)::integer as created_checkouts,
+      coalesce(sum(purchase_count),0)::integer as purchases,
+      count(*) filter(where purchased)::integer as converted_sessions,
+      coalesce(sum(revenue_cents),0)::bigint as revenue_cents,
+      (select count(*)::integer from scoped where event_name='payment_cancelled') as cancellations,
+      (select count(*)::integer from scoped where event_name='payment_refunded') as refunds
+    from sessions
+  ), campaign_rows as (
+    select coalesce(utm_source,'Direto') as source,coalesce(utm_medium,'—') as medium,
+      coalesce(utm_campaign,'Sem campanha') as campaign,coalesce(utm_content,'—') as content,
+      meta_campaign_id,meta_adset_id,meta_ad_id,count(*)::integer as sessions,
+      coalesce(sum(checkout_count),0)::integer as created_checkouts,
+      coalesce(sum(purchase_count),0)::integer as purchases,
+      count(*) filter(where purchased)::integer as converted_sessions,
+      coalesce(sum(revenue_cents),0)::bigint as revenue_cents
+    from sessions group by 1,2,3,4,5,6,7
+  ), device_rows as (
+    select coalesce(device_class,'unknown') as device,count(*)::integer as sessions,
+      coalesce(sum(checkout_count),0)::integer as created_checkouts,
+      coalesce(sum(purchase_count),0)::integer as purchases,
+      count(*) filter(where purchased)::integer as converted_sessions
+    from sessions group by 1
+  ), cta_rows as (
+    select coalesce(section_id,'outros') as section,coalesce(cta_id,'cta') as cta,
+      count(*)::integer as clicks,count(distinct session_id)::integer as sessions
+    from scoped where event_name='cta_click' group by 1,2
+  ), daily_rows as (
+    select date_trunc('day',occurred_at) as day,count(distinct session_id)::integer as sessions,
+      count(*) filter(where event_name='checkout_created')::integer as created_checkouts,
+      count(*) filter(where event_name='purchase')::integer as purchases,
+      coalesce(sum(revenue_cents) filter(where event_name='purchase'),0)::bigint as revenue_cents
+    from scoped group by 1
+  )
+  select jsonb_build_object(
+    'from',p_from,'to',p_to,
+    'totals',(select to_jsonb(t) from totals t),
+    'campaigns',coalesce((select jsonb_agg(to_jsonb(c) order by c.purchases desc,c.sessions desc) from campaign_rows c),'[]'::jsonb),
+    'devices',coalesce((select jsonb_agg(to_jsonb(d) order by d.sessions desc) from device_rows d),'[]'::jsonb),
+    'ctas',coalesce((select jsonb_agg(to_jsonb(c) order by c.clicks desc) from cta_rows c),'[]'::jsonb),
+    'daily',coalesce((select jsonb_agg(to_jsonb(d) order by d.day) from daily_rows d),'[]'::jsonb)
+  ) into report;
+  return report;
+end;
+$$;
+
+revoke all on function public.sp_analytics_ingest(jsonb),public.sp_analytics_link_order(uuid,jsonb),public.sp_analytics_report(uuid,timestamptz,timestamptz) from public,anon,authenticated;
+grant execute on function public.sp_analytics_ingest(jsonb),public.sp_analytics_link_order(uuid,jsonb),public.sp_analytics_report(uuid,timestamptz,timestamptz) to service_role;
+revoke all on function simulou_passou_private.record_order_analytics() from public,anon,authenticated;
+grant execute on function simulou_passou_private.record_order_analytics() to service_role;

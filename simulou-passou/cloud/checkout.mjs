@@ -41,7 +41,7 @@ export function createCheckout({config,fetchImpl,origin,basePath,rpc,fault}){
     return response.json();
   };
 
-  async function create(user,prep,offer,guest,details){
+  async function create(user,prep,offer,guest,details,attribution){
     if(!configured)throw fault(503,'As vendas ainda não estão habilitadas.');
     if(!config.itemImage)throw fault(503,'A imagem do produto está indisponível.');
     if(typeof prep!=='string'||!/^[a-z0-9-]{1,80}$/.test(prep))throw fault(400,'Escolha uma trilha válida.');
@@ -90,6 +90,8 @@ export function createCheckout({config,fetchImpl,origin,basePath,rpc,fault}){
     if(!checkoutId(checkout.id))throw fault(503,'O provedor não retornou um link de pagamento válido.');
     const url=pay+'/checkoutSession/show?id='+encodeURIComponent(checkout.id);
     await rpc('sp_checkout_attach',{p_order:order.id,p_provider:checkout.id,p_url:url});
+    if(attribution)try{await rpc('sp_analytics_link_order',{p_order:order.id,p_context:attribution});}
+    catch{console.warn('Simulou Passou: atribuição do checkout indisponível');}
     return {url};
   }
 
