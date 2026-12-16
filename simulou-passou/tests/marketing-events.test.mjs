@@ -7,11 +7,11 @@ import {commerceItem,createMarketing} from '../public/marketing-events.js';
 import {createCloudGateway} from '../cloud/gateway.mjs';
 const tx='11111111-1111-4111-8111-111111111111';
 const data={production:true,offers:{module:3990,all:6990},preparations:[{id:'ancord',name:'ANCORD',track:'pqo',status:'published'}],user:{name:'NEVER_SEND',email:'secret@example.test',password:'NEVER_SEND'}};
-function fixture(){
+function fixture(url='https://simuloupassou.com.br/'){
  const store=new Map(),calls=[];
- const win={location:new URL('https://simuloupassou.com.br/'),document:{visibilityState:'visible'},crypto:webcrypto,navigator:{locks:{request:async(_,fn)=>fn()}},localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)}};
+ const win={location:new URL(url),innerWidth:390,document:{visibilityState:'visible',referrer:'https://www.facebook.com/'},crypto:webcrypto,navigator:{locks:{request:async(_,fn)=>fn()}},localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)}};
  let receipt={status:'pending'};
- const tracker=createMarketing({win,getData:()=>data,api:async path=>{calls.push(path);return receipt;}});
+ const tracker=createMarketing({win,getData:()=>data,api:async(path,options)=>{calls.push({path,options});return path.startsWith('/conversions/')?receipt:{accepted:options?.body?.events?.length||0};}});
  return {win,tracker,store,calls,set receipt(value){receipt=value;},events:()=>win.dataLayer?.filter(x=>x.event)||[]};
 }
 const route=(base='',query='')=>({parts:base?[base]:[],query:new URLSearchParams(query)});
@@ -46,6 +46,25 @@ test('local/sandbox/private and reset URLs never emit storefront events or purch
  f.tracker.rendered(route('redefinir','recoveryKey=secret'));f.tracker.checkoutCreated('https://sandbox.asaas.com/checkoutSession/show?id=checkout_123','module','ancord','PIX');await f.tracker.checkReceipts();
  assert.deepEqual(f.events(),[]);assert.deepEqual(f.calls,[]);
  f.win.location=new URL('http://127.0.0.1:4195/');f.tracker.rendered(route());assert.deepEqual(f.events(),[]);
+});
+test('first-party analytics preserves Meta UTMs without storing raw fbclid or user data',async()=>{
+ const f=fixture('https://simuloupassou.com.br/?utm_source=facebook&utm_medium=paid_social&utm_campaign=Campanha%20A&utm_content=Video%201&campaign_id=123456789012345&adset_id=223456789012345&ad_id=323456789012345&fbclid=raw-click-id');
+ f.tracker.rendered(route());
+ await new Promise(resolve=>setImmediate(resolve));
+ const call=f.calls.find(item=>item.path==='/analytics/events');assert.ok(call);
+ const tracked=call.options.body.events[0];assert.equal(tracked.event_name,'page_view');assert.equal(tracked.utm_source,'facebook');
+ assert.equal(tracked.utm_campaign,'Campanha A');assert.equal(tracked.meta_campaign_id,'123456789012345');assert.equal(tracked.fbclid_present,true);
+ assert.equal(tracked.device_class,'mobile');assert.doesNotMatch(JSON.stringify(tracked),/raw-click-id|secret@example|NEVER_SEND/);
+});
+test('commercial clicks reach both the existing GTM event and the own CTA funnel, including the header checkout',async()=>{
+ const f=fixture();
+ f.tracker.selected('#/checkout?offer=all',{section_id:'planos',cta_id:'planos-pacote'});
+ f.tracker.selected('#/checkout',{section_id:'header',cta_id:'header-modulo'});
+ await new Promise(resolve=>setImmediate(resolve));
+ const clicks=f.calls.filter(c=>c.path==='/analytics/events').flatMap(c=>c.options.body.events);
+ assert.deepEqual(clicks.map(e=>[e.event_name,e.cta_id,e.offer]),[['cta_click','planos-pacote','all'],['cta_click','header-modulo','module']]);
+ assert.deepEqual(f.events().map(e=>e.event),['add_to_cart','add_to_cart']);
+ assert.ok(clicks.every(e=>/^[0-9a-f-]{36}$/.test(e.event_id)));
 });
 test('receipt SQL isolates owners and guests and never includes buyer details',async()=>{
  const db=new PGlite();

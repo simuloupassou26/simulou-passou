@@ -1,0 +1,92 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {PGlite} from '@electric-sql/pglite';
+import {createCloudGateway,sanitizeAnalyticsAttribution,sanitizeAnalyticsBatch} from '../cloud/gateway.mjs';
+import {cloudAnalytics} from '../public/cloud-ui.js';
+
+const session='11111111-1111-4111-8111-111111111111';
+const event='22222222-2222-4222-8222-222222222222';
+const admin='33333333-3333-4333-8333-333333333333';
+const order='44444444-4444-4444-8444-444444444444';
+const at=new Date().toISOString();
+const from=new Date(Date.now()-2*86400000).toISOString(),to=new Date(Date.now()+2*86400000).toISOString();
+
+test('sanitização aceita somente dimensões de campanha e nunca encaminha PII ou receita do navegador',()=>{
+  const input={events:[{event_id:event,event_name:'page_view',client_at:at,session_id:session,path:'/',
+    utm_source:'facebook',utm_campaign:'Campanha Meta',meta_campaign_id:'123456789012345',fbclid_present:true,
+    email:'secret@example.test',name:'Nunca enviar',revenue_cents:6990,password:'never'},
+  {event_id:crypto.randomUUID(),event_name:'purchase',client_at:at,session_id:session,path:'/checkout',revenue_cents:6990}]};
+  const clean=sanitizeAnalyticsBatch(input,Date.parse(at));
+  assert.equal(clean.length,1);assert.equal(clean[0].event_name,'page_view');
+  assert.equal(clean[0].utm_source,'facebook');assert.equal(clean[0].meta_campaign_id,'123456789012345');
+  assert.doesNotMatch(JSON.stringify(clean),/secret@example|Nunca enviar|password|revenue_cents/);
+  assert.equal(sanitizeAnalyticsAttribution({...input.events[0],meta_campaign_id:'invalid'}).meta_campaign_id,null);
+});
+
+test('gateway ingere lote público validado e recusa compra forjada pelo cliente',async()=>{
+  const calls=[];
+  const gateway=createCloudGateway({supabaseUrl:'https://db.example.test',serviceKey:'service-key',publishableKey:'public-key',
+    allowedOrigins:['https://simuloupassou.com.br'],fetchImpl:async(url,options)=>{calls.push({url,body:JSON.parse(options.body)});return new Response('1',{headers:{'Content-Type':'application/json'}});}});
+  const request=events=>gateway(new Request('https://db.example.test/functions/v1/simulou-passou-api/api/analytics/events',{
+    method:'POST',headers:{origin:'https://simuloupassou.com.br','content-type':'application/json'},body:JSON.stringify({events})}));
+  const valid={event_id:event,event_name:'cta_click',client_at:new Date().toISOString(),session_id:session,path:'/',section_id:'planos',cta_id:'planos-pacote',utm_source:'facebook'};
+  const accepted=await request([valid]);assert.equal(accepted.status,202);assert.equal((await accepted.json()).accepted,1);
+  assert.match(calls[0].url,/sp_analytics_ingest$/);assert.equal(calls[0].body.p_events[0].cta_id,'planos-pacote');
+  const forged=await request([{...valid,event_id:crypto.randomUUID(),event_name:'purchase',revenue_cents:6990}]);
+  assert.equal(forged.status,400);assert.equal(calls.length,1);
+});
+
+test('painel administrativo apresenta funil, campanha e receita sem renderizar conteúdo inseguro',()=>{
+  const E=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const report={totals:{sessions:100,pricing_sessions:70,cta_sessions:30,checkout_sessions:20,created_checkouts:10,purchases:4,revenue_cents:27960,cancellations:1,refunds:0},
+    campaigns:[{source:'facebook',medium:'paid_social',campaign:'<script>alert(1)</script>',content:'Vídeo A',meta_campaign_id:'123456789012345',meta_adset_id:'223456789012345',meta_ad_id:'323456789012345',sessions:50,created_checkouts:8,purchases:3,revenue_cents:20970}],
+    devices:[{device:'mobile',sessions:80,created_checkouts:9,purchases:4}],ctas:[{section:'planos',cta:'planos-pacote',sessions:20,clicks:25}]};
+  const html=cloudAnalytics(report,{stat:(label,value,detail)=>`<div>${E(label)} ${E(value)} ${E(detail)}</div>`,link:(label,href)=>`<a href="${E(href)}">${E(label)}</a>`,notice:E,E,money:value=>'R$ '+(Number(value)/100).toFixed(2),badge:E},30);
+  assert.match(html,/Funil de conversão/);assert.match(html,/Campanhas e anúncios identificados/);assert.match(html,/R\$ 279\.60/);
+  assert.doesNotMatch(html,/<script>alert/);assert.match(html,/&lt;script&gt;alert/);
+});
+
+test('SQL mantém eventos privados, vincula checkout e gera receita somente pela mudança confirmada do pedido',async()=>{
+  const db=new PGlite();
+  try{
+    await db.exec(`create role anon;create role authenticated;create role service_role bypassrls;
+      create schema simulou_passou_private;
+      create table simulou_passou_private.administrators(user_id uuid primary key);
+      create table simulou_passou_private.orders(
+        id uuid primary key default gen_random_uuid(),provider_mode text,status text,offer text,prep_id text,amount integer
+      );`);
+    await db.exec(readFileSync(new URL('../cloud/analytics.sql',import.meta.url),'utf8'));
+    const events=[{event_id:event,session_id:session,event_name:'page_view',client_at:at,path:'/',device_class:'mobile',
+      utm_source:'facebook',utm_medium:'paid_social',utm_campaign:'Campanha A',fbclid_present:true},
+      {event_id:crypto.randomUUID(),session_id:session,event_name:'section_view',client_at:at,path:'/',section_id:'planos',device_class:'mobile',utm_campaign:'Campanha A'},
+      {event_id:crypto.randomUUID(),session_id:session,event_name:'cta_click',client_at:at,path:'/',section_id:'planos',cta_id:'planos-pacote',device_class:'mobile',utm_campaign:'Campanha A'},
+      {event_id:crypto.randomUUID(),session_id:session,event_name:'begin_checkout',client_at:at,path:'/checkout',offer:'all',prep_id:'ancord',device_class:'mobile',utm_campaign:'Campanha A'}];
+    const {rows:[ingested]}=await db.query('select public.sp_analytics_ingest($1::jsonb) as accepted',[JSON.stringify(events)]);
+    assert.equal(ingested.accepted,4);
+    await db.query(`insert into simulou_passou_private.orders(id,provider_mode,status,offer,prep_id,amount) values($1,'production','pending','all','ancord',6990)`,[order]);
+    const context={session_id:session,path:'/checkout',device_class:'mobile',utm_source:'facebook',utm_medium:'paid_social',utm_campaign:'Campanha A',meta_campaign_id:'123456789012345',fbclid_present:true};
+    const {rows:[linked]}=await db.query('select public.sp_analytics_link_order($1,$2::jsonb) as linked',[order,JSON.stringify(context)]);
+    assert.equal(linked.linked,true);
+    await db.query("update simulou_passou_private.orders set status='paid' where id=$1",[order]);
+    await db.query("update simulou_passou_private.orders set status='paid' where id=$1",[order]);
+    await db.query('insert into simulou_passou_private.administrators(user_id) values($1)',[admin]);
+    const {rows:[row]}=await db.query('select public.sp_analytics_report($1,$2,$3) as report',[admin,from,to]);
+    assert.equal(row.report.totals.sessions,1);assert.equal(row.report.totals.pricing_sessions,1);
+    assert.equal(row.report.totals.created_checkouts,1);assert.equal(row.report.totals.purchases,1);
+    assert.equal(Number(row.report.totals.revenue_cents),6990);assert.equal(row.report.campaigns[0].campaign,'Campanha A');
+    const secondOrder=crypto.randomUUID();
+    await db.query(`insert into simulou_passou_private.orders(id,provider_mode,status,offer,prep_id,amount) values($1,'production','pending','module','ancord',3990)`,[secondOrder]);
+    await db.query('select public.sp_analytics_link_order($1,$2::jsonb)',[secondOrder,JSON.stringify(context)]);
+    await db.query("update simulou_passou_private.orders set status='paid' where id=$1",[secondOrder]);
+    const multiple=(await db.query('select public.sp_analytics_report($1,$2,$3) as report',[admin,from,to])).rows[0].report;
+    assert.equal(multiple.totals.sessions,1);assert.equal(multiple.totals.purchases,2);
+    assert.equal(multiple.totals.converted_sessions,1);assert.equal(multiple.totals.created_checkouts,2);
+    assert.equal(Number(multiple.totals.revenue_cents),10980);assert.equal(multiple.campaigns[0].purchases,2);
+    const {rows:[access]}=await db.query(`select
+      has_table_privilege('anon','simulou_passou_private.analytics_events','select') as anon_table,
+      has_function_privilege('anon','public.sp_analytics_ingest(jsonb)','execute') as anon_rpc`);
+    assert.equal(access.anon_table,false);assert.equal(access.anon_rpc,false);
+    await assert.rejects(db.query('select public.sp_analytics_report($1,$2,$3)',[session,from,to]),/Administrator required/);
+  }finally{await db.close();}
+});
