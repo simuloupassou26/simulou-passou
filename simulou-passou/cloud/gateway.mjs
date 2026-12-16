@@ -13,11 +13,51 @@ import {publicDemo} from '../sample-quiz.mjs';
 
 const personal=['attempts','completed','notes','studyTasks','studyPreferences','focusSessions'];
 const catalogKeys=['preparations','materials','questions','quizzes'];
+const analyticsClientEvents=new Set(['page_view','section_view','cta_click','view_item','begin_checkout','checkout_submit','add_payment_info','payment_return']);
+const analyticsUuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const fault=(status,message,code)=>Object.assign(new Error(message),{status,code});
 const copy=x=>structuredClone(x);
 const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
 const same=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
 const cookies=header=>Object.fromEntries((header||'').split(';').map(v=>v.trim().split(/=(.*)/s)).filter(v=>v.length>1).map(([k,v])=>[k,v]));
+const analyticsText=(value,max,pattern)=>{
+  if(typeof value!=='string')return null;
+  const clean=value.trim();
+  if(!clean||clean.length>max||/[\u0000-\u001f\u007f]/.test(clean)||pattern&&!pattern.test(clean))return null;
+  return clean;
+};
+export function sanitizeAnalyticsAttribution(input){
+  if(!input||typeof input!=='object'||Array.isArray(input)||!analyticsUuid.test(input.session_id||''))return null;
+  const device=['mobile','tablet','desktop'].includes(input.device_class)?input.device_class:null;
+  return {
+    session_id:input.session_id.toLowerCase(),
+    path:analyticsText(input.path,240,/^\//)||'/checkout',
+    device_class:device,
+    viewport_bucket:analyticsText(input.viewport_bucket,30,/^[a-z0-9_-]+$/i),
+    referrer_host:analyticsText(input.referrer_host,253,/^[a-z0-9.-]+$/i),
+    utm_source:analyticsText(input.utm_source,160),utm_medium:analyticsText(input.utm_medium,160),
+    utm_campaign:analyticsText(input.utm_campaign,200),utm_content:analyticsText(input.utm_content,200),
+    utm_term:analyticsText(input.utm_term,200),
+    meta_campaign_id:analyticsText(input.meta_campaign_id,32,/^[0-9]{5,32}$/),
+    meta_adset_id:analyticsText(input.meta_adset_id,32,/^[0-9]{5,32}$/),
+    meta_ad_id:analyticsText(input.meta_ad_id,32,/^[0-9]{5,32}$/),
+    fbclid_present:input.fbclid_present===true,
+    variant:analyticsText(input.variant,80,/^[a-z0-9_.-]+$/i),
+  };
+}
+export function sanitizeAnalyticsBatch(input,now=Date.now()){
+  if(!input||typeof input!=='object'||Array.isArray(input)||!Array.isArray(input.events)||input.events.length<1||input.events.length>20)return [];
+  return input.events.flatMap(item=>{
+    if(!item||typeof item!=='object'||Array.isArray(item)||!analyticsUuid.test(item.event_id||'')||!analyticsClientEvents.has(item.event_name))return [];
+    const attribution=sanitizeAnalyticsAttribution(item);if(!attribution)return [];
+    const parsed=Date.parse(item.client_at);const clientAt=Number.isFinite(parsed)&&parsed>=now-86400000&&parsed<=now+300000?new Date(parsed).toISOString():new Date(now).toISOString();
+    const offer=['module','all'].includes(item.offer)?item.offer:null;
+    return [{event_id:item.event_id.toLowerCase(),event_name:item.event_name,client_at:clientAt,...attribution,
+      section_id:analyticsText(item.section_id,80,/^[a-z0-9_.-]+$/i),
+      cta_id:analyticsText(item.cta_id,100,/^[a-z0-9_.-]+$/i),offer,
+      prep_id:analyticsText(item.prep_id,80,/^[a-z0-9-]+$/i)}];
+  });
+}
 class Capture {
   headers={};status=200;headersSent=false;body='';
   setHeader(k,v){this.headers[k.toLowerCase()]=v;}
@@ -152,6 +192,12 @@ export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowe
       const sample=publicDemo({path,method:req.method,body,cookie:jar.sp_sample,secret:serviceKey,now:now(),
         issueCookie:(value,age)=>headers.append('Set-Cookie',`sp_sample=${value}; Path=${cookiePath}/sample; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`)});
       if(sample)return finish(sample.data,sample.status);
+      if(path==='/api/analytics/events'&&req.method==='POST'){
+        const events=sanitizeAnalyticsBatch(body,now());
+        if(events.length<1)throw fault(400,'Eventos de medição inválidos.');
+        const accepted=await rpc('sp_analytics_ingest',{p_events:events});
+        return finish({accepted},202);
+      }
       // Public entry flows must not depend on a stale session from another tab.
       const needsSession=!['/api/auth/register','/api/auth/login','/api/auth/recover','/api/auth/confirm','/api/auth/callback'].includes(path)
         &&!(path==='/api/auth/reset'&&body.recoveryKey!=null);
@@ -172,6 +218,14 @@ export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowe
         return finish(receipt);
       }
       if(path==='/api/health'&&req.method==='GET'){await rpc('sp_runtime_load',{p_actor:null});return finish({ok:true,module:'simulou-passou',build:'product-mail-isolation-v1',payments:checkout.configured?'configured':'disabled',guestCheckout:guestCheckoutEnabled&&checkout.configured,recoveryEmail:accountMail?'product-bound':'disabled',purchaseEmails:purchaseMail?'single-confirmation-and-access':'disabled'});}
+      if(path==='/api/admin/analytics'&&req.method==='GET'){
+        if(!user)throw fault(401,'Entre na sua conta para continuar.');
+        const endText=url.searchParams.get('to'),startText=url.searchParams.get('from');
+        const end=endText?Date.parse(endText):now(),start=startText?Date.parse(startText):end-30*86400000;
+        if(!Number.isFinite(start)||!Number.isFinite(end)||start>=end||end-start>370*86400000)throw fault(400,'Período de análise inválido.');
+        try{return finish(await rpc('sp_analytics_report',{p_actor:user.id,p_from:new Date(start).toISOString(),p_to:new Date(end).toISOString()}));}
+        catch(error){if(error.code==='42501')throw fault(403,'Acesso exclusivo da administração.');throw error;}
+      }
       if(path==='/api/auth/demo'||path.includes('/demo-event'))return finish({error:'Operação de demonstração indisponível.'},404);
       if(path==='/api/auth/register'&&req.method==='POST'){
         const name=String(body.name||'').trim().slice(0,100),email=String(body.email||'').trim().toLowerCase(),password=String(body.password||'');
@@ -280,6 +334,7 @@ export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowe
       const openingOrder=path==='/api/orders'&&req.method==='POST';
       if(openingOrder&&checkout.configured&&body.offerVersion!=='semestral-20261212')throw fault(409,'Os planos foram atualizados. Atualize a página para conferir os valores e os seis meses de acesso antes de continuar.');
       if(openingOrder&&(!body||typeof body!=='object'||Array.isArray(body)))throw fault(400,'Solicitação inválida.');
+      const checkoutAttribution=openingOrder?sanitizeAnalyticsAttribution(body.attribution):null;
       let checkoutDetails;
       if(openingOrder&&('method' in body||'name' in body||'phone' in body)){
         const name=typeof body.name==='string'?body.name.trim().replace(/\s+/g,' '):'';
@@ -301,7 +356,7 @@ export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowe
         const nonce=/^[a-f0-9]{64}$/.test(previousGuest)?previousGuest:randomBytes(32).toString('hex');
         if(nonce!==previousGuest)cookie('sp_guest',nonce,7*86400);
         const key=createHash('sha256').update(serviceKey+'\ncheckout\n'+nonce).digest('hex');
-        return finish(await checkout.create(null,body.prepId,body.offer,{key,email},checkoutDetails));
+        return finish(await checkout.create(null,body.prepId,body.offer,{key,email},checkoutDetails,checkoutAttribution));
       }
       if(!user&&path!=='/api/bootstrap')throw fault(401,'Entre na sua conta para continuar.');
       if(path==='/api/feedback'&&req.method==='POST'){
@@ -333,7 +388,7 @@ export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowe
         }
         throw fault(405,'Método não permitido.');
       }
-      if(openingOrder)return finish(await checkout.create(user,body.prepId,body.offer,null,checkoutDetails));
+      if(openingOrder)return finish(await checkout.create(user,body.prepId,body.offer,null,checkoutDetails,checkoutAttribution));
       if(path.startsWith('/api/orders/')||path.includes('/payment'))throw fault(404,'Operação não encontrada.');
       if(/^\/api\/admin\/access\/[^/]+$/.test(path)&&req.method==='PATCH'){
         const state=await rpc('sp_runtime_load',{p_actor:user.id});if(!state.admin)throw fault(403,'Acesso exclusivo da administração.');
