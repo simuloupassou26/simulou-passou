@@ -4,6 +4,8 @@ import {createPurchaseAccess} from './purchase-access.mjs';
 import {openAuthLink,sealProductCookie,openProductCookie} from './auth-links.mjs';
 import {createProductAuth} from './product-auth.mjs';
 import {paidAccess} from './access-policy.mjs';
+import {clientReport} from './client-report.mjs';
+import {createWhatsApp,normalizePhone} from './whatsapp.mjs';
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
 import {Readable} from 'node:stream';
 import {Buffer} from 'node:buffer';
@@ -64,7 +66,7 @@ class Capture {
   writeHead(status,headers={}){this.status=status;for(const [k,v] of Object.entries(headers))this.setHeader(k,v);this.headersSent=true;}
   end(value=''){this.body=String(value);}
 }
-export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowedOrigins,basePath='/simulou-passou',fetchImpl=fetch,now=()=>Date.now(),checkoutConfig,resendKey,purchaseMailKey,guestCheckoutEnabled=false,accountIsolation=true}){
+export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowedOrigins,basePath='/simulou-passou',fetchImpl=fetch,now=()=>Date.now(),checkoutConfig,resendKey,purchaseMailKey,guestCheckoutEnabled=false,accountIsolation=true,whatsappConfig={}}){
   if(!supabaseUrl||!serviceKey||!publishableKey||!allowedOrigins?.length)throw new Error('Missing server configuration');
   const origins=new Set(allowedOrigins),cookiePath=basePath+'/api';
   async function supa(path,{method='GET',body,token,key=serviceKey}={}){
@@ -77,6 +79,7 @@ export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowe
   const productAuth=accountIsolation?createProductAuth({supa,rpc,publishableKey,fault,serviceKey,baseUrl:allowedOrigins[0]+basePath}):null;
   const sessionNames=accountIsolation?['sp_product_access','sp_product_refresh','sp_product_recovery']:['sp_access','sp_refresh','sp_recovery'];
   const checkout=createCheckout({config:checkoutConfig,fetchImpl,origin:allowedOrigins[0],basePath,rpc,fault});
+  const whatsapp=createWhatsApp({...whatsappConfig,fetchImpl});
   const recoveryPage=allowedOrigins[0]+basePath;
   const openProductLink=(value,purpose)=>{
     for(const origin of allowedOrigins){
@@ -155,6 +158,19 @@ export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowe
         if(!/^[0-9a-f-]{36}$/.test(id||''))return finish({error:'Pedido inválido.'},400);
         return finish(mailAudit?await mailAudit(id):{error:'mail_unavailable'});
       }
+      if(path==='/api/internal/whatsapp-welcome'&&req.method==='POST'){
+        if(!await authorizedWorker(req))return finish({error:'Operação não autorizada.'},403);
+        if(!whatsapp.configured)return finish({error:'WhatsApp não configurado.'},503);
+        const settings=await rpc('sp_support_public',{}),connection=await whatsapp.status();
+        if(!connection.connected||!connection.number||connection.number!==settings?.phone)return finish({error:'Conexão de suporte indisponível.'},503);
+        const orders=await rpc('sp_whatsapp_claim',{}),results=[];
+        for(const order of orders){
+          const result=await whatsapp.send(order);
+          await rpc('sp_whatsapp_finish',{p_order:order.id,p_claim:order.token,p_status:result.status,p_error:result.error||null,p_provider:result.id||null,p_retry_seconds:Math.ceil(result.retryAfter||300)});
+          results.push(result.status);
+        }
+        return finish({sent:results.filter(s=>s==='sent').length,review:results.filter(s=>s!=='sent').length});
+      }
       if(path==='/api/internal/purchase-mail'&&req.method==='POST'){
         if(!await authorizedWorker(req))return finish({error:'Operação não autorizada.'},403);
         if(!purchaseMail)return finish({error:'Envio indisponível.'},503);
@@ -198,6 +214,7 @@ export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowe
         const accepted=await rpc('sp_analytics_ingest',{p_events:events});
         return finish({accepted},202);
       }
+      if(path==='/api/support'&&req.method==='GET')return finish(await rpc('sp_support_public',{}));
       // Public entry flows must not depend on a stale session from another tab.
       const needsSession=!['/api/auth/register','/api/auth/login','/api/auth/recover','/api/auth/confirm','/api/auth/callback'].includes(path)
         &&!(path==='/api/auth/reset'&&body.recoveryKey!=null);
@@ -218,6 +235,31 @@ export function createCloudGateway({supabaseUrl,serviceKey,publishableKey,allowe
         return finish(receipt);
       }
       if(path==='/api/health'&&req.method==='GET'){await rpc('sp_runtime_load',{p_actor:null});return finish({ok:true,module:'simulou-passou',build:'product-mail-isolation-v1',payments:checkout.configured?'configured':'disabled',guestCheckout:guestCheckoutEnabled&&checkout.configured,recoveryEmail:accountMail?'product-bound':'disabled',purchaseEmails:purchaseMail?'single-confirmation-and-access':'disabled'});}
+      if(path==='/api/admin/clients'&&req.method==='GET'){
+        if(!user)throw fault(401,'Entre na sua conta para continuar.');
+        const context=await rpc('sp_runtime_load',{p_actor:user.id});
+        if(!context.admin)throw fault(403,'Acesso exclusivo da administração.');
+        return finish(clientReport(context,checkout.mode,now()));
+      }
+      if(path==='/api/admin/support'&&['GET','PATCH'].includes(req.method)){
+        if(!user)throw fault(401,'Entre na sua conta para continuar.');
+        const context=await rpc('sp_runtime_load',{p_actor:user.id});
+        if(!context.admin)throw fault(403,'Acesso exclusivo da administração.');
+        const connection=await whatsapp.status();
+        const phone=normalizePhone(body.phone);
+        if(req.method==='PATCH'&&body.phone&&!phone)throw fault(400,'Informe um WhatsApp brasileiro válido, com DDD.');
+        if(req.method==='PATCH'&&body.enabled===true&&(!connection.connected||!connection.number||connection.number!==phone))throw fault(400,'Conecte na UAZAPI o mesmo número informado para o suporte antes de ativar as boas-vindas.');
+        const result=await rpc('sp_support_admin',{p_actor:user.id,p_update:req.method==='PATCH',p_phone:phone,p_enabled:body.enabled===true});
+        return finish({...result,connection});
+      }
+      if(path==='/api/admin/support/connect'&&req.method==='POST'){
+        if(!user)throw fault(401,'Entre na sua conta para continuar.');
+        const context=await rpc('sp_runtime_load',{p_actor:user.id});
+        if(!context.admin)throw fault(403,'Acesso exclusivo da administração.');
+        const phone=normalizePhone(body.phone);if(!phone)throw fault(400,'Informe o número do suporte com DDD.');
+        if(!whatsapp.configured)throw fault(503,'Configure primeiro a credencial da instância de suporte no servidor.');
+        return finish(await whatsapp.connect(phone));
+      }
       if(path==='/api/admin/analytics'&&req.method==='GET'){
         if(!user)throw fault(401,'Entre na sua conta para continuar.');
         const endText=url.searchParams.get('to'),startText=url.searchParams.get('from');
