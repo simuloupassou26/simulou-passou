@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {PGlite} from '@electric-sql/pglite';
 import {createCloudGateway,sanitizeAnalyticsAttribution,sanitizeAnalyticsBatch} from '../cloud/gateway.mjs';
-import {cloudAnalytics,cloudHeatmap} from '../public/cloud-ui.js';
+import {cloudAnalytics,cloudHeatmap,cloudMetaHistory} from '../public/cloud-ui.js';
 
 const session='11111111-1111-4111-8111-111111111111';
 const event='22222222-2222-4222-8222-222222222222';
@@ -80,6 +80,8 @@ test('histórico recupera vendas anteriores, deduplica webhooks e não cria sess
     await db.exec(readFileSync(new URL('../cloud/analytics-history.sql',import.meta.url),'utf8'));
     await db.query('insert into simulou_passou_private.administrators values($1)',[admin]);
     const ids=Array.from({length:6},()=>crypto.randomUUID()),inside=new Date(Date.now()-86400000).toISOString(),outside=new Date(Date.parse(from)-86400000).toISOString();
+    const snapshot={provider:'meta',dataset_id:'123456789012345',dataset_name:'Dados fictícios',period_from:inside.slice(0,10),period_to:new Date().toISOString().slice(0,10),page_views:200,view_content:40,initiate_checkout:30,add_to_cart:25,add_payment_info:5,purchases:1};
+    for(let n=0;n<2;n++)await db.query(`insert into simulou_passou_private.analytics_external_reports(provider,dataset_id,dataset_name,period_from,period_to,page_views,view_content,initiate_checkout,add_to_cart,add_payment_info,purchases) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) on conflict(provider,dataset_id,period_from,period_to) do update set page_views=excluded.page_views`,Object.values(snapshot));
     const orders=[['production','paid',6990],['production','paid',3990],['sandbox','paid',9990],['production','paid',2990],['production','refunded',4990],['production','paid',1990]];
     for(let i=0;i<ids.length;i++)await db.query('insert into simulou_passou_private.orders values($1,$2,$3,\'module\',\'ancord\',$4,$5)',[ids[i],...orders[i],i===3?outside:inside]);
     for(const i of [0,1,2,3,4])for(let n=0;n<2;n++)await db.query('insert into simulou_passou_private.payment_events values($1,$2,\'paid\',$3)',[crypto.randomUUID(),ids[i],i===3?outside:inside]);
@@ -90,10 +92,23 @@ test('histórico recupera vendas anteriores, deduplica webhooks e não cria sess
     assert.equal(report.sales.unlinked_purchases,4);assert.equal(report.sales.estimated_dates,1);assert.equal(report.sales.refunds,1);
     assert.equal(report.totals.sessions,0);assert.equal(report.totals.purchases,0);assert.equal(report.campaigns.length,0);
     assert.equal(report.coverage.first_event_at,null);assert.equal(report.heatmap.sessions,0);
+    assert.equal(report.coverage.external_history_imported,true);assert.equal(report.external_reports.length,1);assert.equal(report.external_reports[0].page_views,200);
+    const narrow=(await db.query('select public.sp_analytics_report($1,$2,$3) as report',[admin,new Date(Date.now()-20*60000).toISOString(),to])).rows[0].report;
+    assert.equal(narrow.external_reports.length,0);assert.equal(narrow.coverage.external_history_imported,false);
     assert.equal((await db.query('select count(*)::integer as n from simulou_passou_private.analytics_events')).rows[0].n,1);
+    assert.equal((await db.query("select has_table_privilege('anon','simulou_passou_private.analytics_external_reports','select') as allowed")).rows[0].allowed,false);
     const access=(await db.query("select has_function_privilege('anon','public.sp_analytics_report(uuid,timestamptz,timestamptz)','execute') as allowed")).rows[0];assert.equal(access.allowed,false);
     await assert.rejects(db.query('select public.sp_analytics_report($1,$2,$3)',[session,from,to]),/Administrator required/);
   }finally{await db.close();}
+});
+
+test('histórico da Meta mostra período e importação pontual sem transformar eventos em sessões',()=>{
+  const E=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const html=cloudMetaHistory([{provider:'meta',dataset_name:'<script>bad</script>',dataset_id:'123456789012345',period_from:'2026-11-20',period_to:'2026-12-17',observed_at:'2026-12-18T14:00:00Z',integration:'browser',page_views:200,view_content:40,initiate_checkout:30,add_to_cart:25,add_payment_info:5,purchases:1}],{E});
+  assert.match(html,/20\/11\/2026 a/);assert.match(html,/17\/12\/2026/);assert.match(html,/não atualiza automaticamente/);
+  assert.match(html,/PageView/);assert.match(html,/<strong>200<\/strong>/);assert.match(html,/Eventos não equivalem a pessoas únicas ou sessões/);
+  assert.doesNotMatch(html,/<script>|NaN|Infinity|conversão de/);assert.match(html,/&lt;script&gt;/);
+  assert.equal(cloudMetaHistory([],{E}), '');
 });
 
 test('mapa mostra alcance, sessões em andamento e paradas, com rótulos seguros e sem afirmar causa',()=>{
