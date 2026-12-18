@@ -231,6 +231,28 @@ begin
   with scoped as (
     select * from simulou_passou_private.analytics_events
     where occurred_at>=p_from and occurred_at<p_to
+  ), payment_dates as (
+    select order_id,min(created_at) filter(where status='paid') as paid_at,
+      min(created_at) filter(where status='cancelled') as cancelled_at,
+      min(created_at) filter(where status='refunded') as refunded_at
+    from simulou_passou_private.payment_events group by order_id
+  ), purchase_dates as (
+    select order_id,min(occurred_at) as paid_at from simulou_passou_private.analytics_events
+    where event_name='purchase' and order_id is not null group by order_id
+  ), order_history as (
+    select o.id,o.amount,a.session_id,
+      coalesce(p.paid_at,e.paid_at,case when o.status='paid' then o.updated_at end) as paid_at,
+      coalesce(p.cancelled_at,case when o.status='cancelled' then o.updated_at end) as cancelled_at,
+      coalesce(p.refunded_at,case when o.status='refunded' then o.updated_at end) as refunded_at,
+      p.paid_at is null and e.paid_at is null and o.status='paid' as estimated_date
+    from simulou_passou_private.orders o
+    left join payment_dates p on p.order_id=o.id
+    left join purchase_dates e on e.order_id=o.id
+    left join simulou_passou_private.analytics_attribution a on a.order_id=o.id
+    where o.provider_mode='production'
+  ), sales_rows as (
+    select h.*,exists(select 1 from scoped s where s.session_id=h.session_id and s.event_name='page_view') as linked_visit
+    from order_history h where h.paid_at>=p_from and h.paid_at<p_to
   ), landing_sessions as (
     select distinct session_id from scoped where event_name='page_view' and path='/'
   ), page_sections(section_id,position) as (
@@ -274,7 +296,7 @@ begin
       max(meta_ad_id) filter(where meta_ad_id is not null) as meta_ad_id,
       max(device_class) filter(where device_class is not null) as device_class,
       coalesce(sum(revenue_cents) filter(where event_name='purchase'),0)::bigint as revenue_cents
-    from scoped group by session_id
+    from scoped group by session_id having bool_or(event_name='page_view')
   ), totals as (
     select count(*)::integer as sessions,
       (select count(*)::integer from landing_sessions) as landing_sessions,
@@ -317,6 +339,22 @@ begin
   select jsonb_build_object(
     'from',p_from,'to',p_to,
     'totals',(select to_jsonb(t) from totals t),
+    'sales',jsonb_build_object(
+      'purchases',(select count(*) from sales_rows),
+      'revenue_cents',(select coalesce(sum(amount),0) from sales_rows),
+      'unlinked_purchases',(select count(*) from sales_rows where not linked_visit),
+      'estimated_dates',(select count(*) from sales_rows where estimated_date),
+      'cancellations',(select count(*) from order_history where cancelled_at>=p_from and cancelled_at<p_to),
+      'refunds',(select count(*) from order_history where refunded_at>=p_from and refunded_at<p_to)
+    ),
+    'coverage',jsonb_build_object(
+      'first_event_at',(select min(occurred_at) from simulou_passou_private.analytics_events where event_name='page_view'),
+      'last_event_at',(select max(occurred_at) from simulou_passou_private.analytics_events where event_name='page_view'),
+      'page_views',(select count(*) from scoped where event_name='page_view'),
+      'landing_page_views',(select count(*) from scoped where event_name='page_view' and path='/'),
+      'validation_sessions',(select count(distinct session_id) from scoped where utm_campaign in ('validacao-painel-20261216','validacao-rastreamento-20261217')),
+      'external_history_imported',false
+    ),
     'campaigns',coalesce((select jsonb_agg(to_jsonb(c) order by c.purchases desc,c.sessions desc) from campaign_rows c),'[]'::jsonb),
     'devices',coalesce((select jsonb_agg(to_jsonb(d) order by d.sessions desc) from device_rows d),'[]'::jsonb),
     'ctas',coalesce((select jsonb_agg(to_jsonb(c) order by c.clicks desc) from cta_rows c),'[]'::jsonb),
