@@ -57,6 +57,45 @@ test('alcance distingue ausência de visitas de relatório ainda não atualizado
   assert.match(cloudAnalytics({totals:{sessions:5}},helpers),/relatório de alcance das seções está aguardando atualização/);
 });
 
+test('painel evidencia cobertura parcial e vendas históricas sem inventar taxa de conversão',()=>{
+  const helpers={stat:(label,value,detail)=>`${label}: ${value} ${detail}`,link:()=>'',notice:()=>'',E:String,money:n=>'R$ '+(Number(n)/100).toFixed(2),badge:()=>''};
+  const html=cloudAnalytics({from:'2026-11-18T00:00:00Z',totals:{sessions:6,purchases:0,converted_sessions:0},
+    sales:{purchases:2,revenue_cents:10980,unlinked_purchases:2,cancellations:5,refunds:0},
+    coverage:{first_event_at:'2026-12-15T23:08:07Z',page_views:8,validation_sessions:3}},helpers,30);
+  assert.match(html,/Histórico de acessos incompleto/);assert.match(html,/15\/12\/2026/);
+  assert.match(html,/Compras confirmadas: 2/);assert.match(html,/R\$ 109\.80/);
+  assert.match(html,/2 compras no período não têm uma visita registrada vinculada/);
+  assert.match(html,/8 visualizações de página · 6 sessões registradas/);
+  assert.match(html,/Compra vinculada à navegação/);assert.doesNotMatch(html,/33,3%/);
+});
+
+test('histórico recupera vendas anteriores, deduplica webhooks e não cria sessões nem atribuição',async()=>{
+  const db=new PGlite();
+  try{
+    await db.exec(`create role anon;create role authenticated;create role service_role bypassrls;create schema simulou_passou_private;
+      create table simulou_passou_private.administrators(user_id uuid primary key);
+      create table simulou_passou_private.orders(id uuid primary key,provider_mode text,status text,offer text,prep_id text,amount integer,updated_at timestamptz not null default now());
+      create table simulou_passou_private.payment_events(event_id text primary key,order_id uuid,status text,created_at timestamptz not null default now());`);
+    await db.exec(readFileSync(new URL('../cloud/analytics.sql',import.meta.url),'utf8'));
+    await db.exec(readFileSync(new URL('../cloud/analytics-history.sql',import.meta.url),'utf8'));
+    await db.query('insert into simulou_passou_private.administrators values($1)',[admin]);
+    const ids=Array.from({length:6},()=>crypto.randomUUID()),inside=new Date(Date.now()-86400000).toISOString(),outside=new Date(Date.parse(from)-86400000).toISOString();
+    const orders=[['production','paid',6990],['production','paid',3990],['sandbox','paid',9990],['production','paid',2990],['production','refunded',4990],['production','paid',1990]];
+    for(let i=0;i<ids.length;i++)await db.query('insert into simulou_passou_private.orders values($1,$2,$3,\'module\',\'ancord\',$4,$5)',[ids[i],...orders[i],i===3?outside:inside]);
+    for(const i of [0,1,2,3,4])for(let n=0;n<2;n++)await db.query('insert into simulou_passou_private.payment_events values($1,$2,\'paid\',$3)',[crypto.randomUUID(),ids[i],i===3?outside:inside]);
+    await db.query('insert into simulou_passou_private.payment_events values($1,$2,\'refunded\',$3)',[crypto.randomUUID(),ids[4],inside]);
+    await db.query(`insert into simulou_passou_private.analytics_events(event_id,session_id,event_name,order_id,revenue_cents,occurred_at) values($1,$2,'purchase',$2,6990,$3)`,[crypto.randomUUID(),ids[0],inside]);
+    const report=(await db.query('select public.sp_analytics_report($1,$2,$3) as report',[admin,from,to])).rows[0].report;
+    assert.equal(report.sales.purchases,4);assert.equal(Number(report.sales.revenue_cents),17960);
+    assert.equal(report.sales.unlinked_purchases,4);assert.equal(report.sales.estimated_dates,1);assert.equal(report.sales.refunds,1);
+    assert.equal(report.totals.sessions,0);assert.equal(report.totals.purchases,0);assert.equal(report.campaigns.length,0);
+    assert.equal(report.coverage.first_event_at,null);assert.equal(report.heatmap.sessions,0);
+    assert.equal((await db.query('select count(*)::integer as n from simulou_passou_private.analytics_events')).rows[0].n,1);
+    const access=(await db.query("select has_function_privilege('anon','public.sp_analytics_report(uuid,timestamptz,timestamptz)','execute') as allowed")).rows[0];assert.equal(access.allowed,false);
+    await assert.rejects(db.query('select public.sp_analytics_report($1,$2,$3)',[session,from,to]),/Administrator required/);
+  }finally{await db.close();}
+});
+
 test('mapa mostra alcance, sessões em andamento e paradas, com rótulos seguros e sem afirmar causa',()=>{
   const E=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
   const heatmap={sessions:10,advanced_sessions:2,active_sessions:3,stopped_sessions:5,rows:[
@@ -77,8 +116,9 @@ test('mapa estima parada só em visita inativa sem checkout e usa maior profundi
     await db.exec(`create role anon;create role authenticated;create role service_role bypassrls;create schema simulou_passou_private;
       create table simulou_passou_private.administrators(user_id uuid primary key);
       create table simulou_passou_private.orders(id uuid primary key,provider_mode text,status text,offer text,prep_id text,amount integer);`);
+    await db.exec(`alter table simulou_passou_private.orders add column updated_at timestamptz not null default now();create table simulou_passou_private.payment_events(event_id text primary key,order_id uuid,status text,created_at timestamptz not null default now());`);
     await db.exec(readFileSync(new URL('../cloud/analytics.sql',import.meta.url),'utf8'));
-    await db.exec(readFileSync(new URL('../cloud/analytics-heatmap.sql',import.meta.url),'utf8'));
+    await db.exec(readFileSync(new URL('../cloud/analytics-history.sql',import.meta.url),'utf8'));
     await db.query('insert into simulou_passou_private.administrators values($1)',[admin]);
     const ids=Array.from({length:6},()=>crypto.randomUUID()),old=new Date(Date.now()-60*60000).toISOString();
     const add=async(i,name,path='/',section=null,time=old)=>db.query(`insert into simulou_passou_private.analytics_events(event_id,session_id,event_name,path,section_id,occurred_at)
@@ -109,6 +149,7 @@ test('alcance usa sessões da página no período e deduplica seções sem mistu
       create schema simulou_passou_private;
       create table simulou_passou_private.administrators(user_id uuid primary key);
       create table simulou_passou_private.orders(id uuid primary key,provider_mode text,status text,offer text,prep_id text,amount integer);`);
+    await db.exec(`alter table simulou_passou_private.orders add column updated_at timestamptz not null default now();create table simulou_passou_private.payment_events(event_id text primary key,order_id uuid,status text,created_at timestamptz not null default now());`);
     await db.exec(readFileSync(new URL('../cloud/analytics.sql',import.meta.url),'utf8'));
     await db.exec(readFileSync(new URL('../cloud/analytics-section-reach.sql',import.meta.url),'utf8'));
     await db.query('insert into simulou_passou_private.administrators values($1)',[admin]);
@@ -143,6 +184,7 @@ test('SQL mantém eventos privados, vincula checkout e gera receita somente pela
       create table simulou_passou_private.orders(
         id uuid primary key default gen_random_uuid(),provider_mode text,status text,offer text,prep_id text,amount integer
       );`);
+    await db.exec(`alter table simulou_passou_private.orders add column updated_at timestamptz not null default now();create table simulou_passou_private.payment_events(event_id text primary key,order_id uuid,status text,created_at timestamptz not null default now());`);
     await db.exec(readFileSync(new URL('../cloud/analytics.sql',import.meta.url),'utf8'));
     const events=[{event_id:event,session_id:session,event_name:'page_view',client_at:at,path:'/',device_class:'mobile',
       utm_source:'facebook',utm_medium:'paid_social',utm_campaign:'Campanha A',fbclid_present:true},
