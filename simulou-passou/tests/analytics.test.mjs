@@ -39,12 +39,54 @@ test('gateway ingere lote público validado e recusa compra forjada pelo cliente
 
 test('painel administrativo apresenta funil, campanha e receita sem renderizar conteúdo inseguro',()=>{
   const E=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
-  const report={totals:{sessions:100,pricing_sessions:70,cta_sessions:30,checkout_sessions:20,created_checkouts:10,purchases:4,revenue_cents:27960,cancellations:1,refunds:0},
+  const report={totals:{sessions:100,landing_sessions:80,pricing_sessions:70,cta_sessions:30,checkout_sessions:20,created_checkouts:10,purchases:4,revenue_cents:27960,cancellations:1,refunds:0},
+    sections:[{section_id:'planos',sessions:40},{section_id:'<script>bad</script>',sessions:0}],
     campaigns:[{source:'facebook',medium:'paid_social',campaign:'<script>alert(1)</script>',content:'Vídeo A',meta_campaign_id:'123456789012345',meta_adset_id:'223456789012345',meta_ad_id:'323456789012345',sessions:50,created_checkouts:8,purchases:3,revenue_cents:20970}],
     devices:[{device:'mobile',sessions:80,created_checkouts:9,purchases:4}],ctas:[{section:'planos',cta:'planos-pacote',sessions:20,clicks:25}]};
   const html=cloudAnalytics(report,{stat:(label,value,detail)=>`<div>${E(label)} ${E(value)} ${E(detail)}</div>`,link:(label,href)=>`<a href="${E(href)}">${E(label)}</a>`,notice:E,E,money:value=>'R$ '+(Number(value)/100).toFixed(2),badge:E},30);
   assert.match(html,/Funil de conversão/);assert.match(html,/Campanhas e anúncios identificados/);assert.match(html,/R\$ 279\.60/);
   assert.doesNotMatch(html,/<script>alert/);assert.match(html,/&lt;script&gt;alert/);
+  assert.match(html,/Alcance das seções da página/);assert.match(html,/80 sessões abriram/);
+  assert.match(html,/Planos e preços/);assert.match(html,/50,0%/);
+  assert.doesNotMatch(html,/<script>bad/);assert.match(html,/&lt;script&gt;bad/);
+});
+
+test('alcance distingue ausência de visitas de relatório ainda não atualizado',()=>{
+  const helpers={stat:()=>'',link:()=>'',notice:()=>'',E:String,money:String,badge:()=>''};
+  assert.match(cloudAnalytics({totals:{landing_sessions:0},sections:[]},helpers),/Ainda não há visitas à página de vendas/);
+  assert.match(cloudAnalytics({totals:{sessions:5}},helpers),/relatório de alcance das seções está aguardando atualização/);
+});
+
+test('alcance usa sessões da página no período e deduplica seções sem misturar checkout direto',async()=>{
+  const db=new PGlite();
+  try{
+    await db.exec(`create role anon;create role authenticated;create role service_role bypassrls;
+      create schema simulou_passou_private;
+      create table simulou_passou_private.administrators(user_id uuid primary key);
+      create table simulou_passou_private.orders(id uuid primary key,provider_mode text,status text,offer text,prep_id text,amount integer);`);
+    await db.exec(readFileSync(new URL('../cloud/analytics.sql',import.meta.url),'utf8'));
+    await db.exec(readFileSync(new URL('../cloud/analytics-section-reach.sql',import.meta.url),'utf8'));
+    await db.query('insert into simulou_passou_private.administrators values($1)',[admin]);
+    const landing=[session,crypto.randomUUID(),crypto.randomUUID()],directCheckout=crypto.randomUUID(),previousVisit=crypto.randomUUID();
+    const add=async(s,name,path='/',section=null,time=at)=>db.query(`insert into simulou_passou_private.analytics_events(event_id,session_id,event_name,path,section_id,occurred_at)
+      values($1,$2,$3,$4,$5,$6)`,[crypto.randomUUID(),s,name,path,section,time]);
+    for(const s of landing)await add(s,'page_view');
+    await add(landing[0],'page_view');
+    await add(landing[0],'section_view','/','planos');await add(landing[0],'section_view','/','planos');
+    await add(landing[1],'section_view','/','planos');await add(landing[1],'section_view','/','duvidas');
+    await add(landing[2],'section_view','/checkout','incluido');
+    await add(directCheckout,'page_view','/checkout');await add(directCheckout,'section_view','/','planos');
+    await add(previousVisit,'page_view','/',null,new Date(Date.parse(from)-1000).toISOString());
+    await add(previousVisit,'section_view','/','incluido');
+    const report=(await db.query('select public.sp_analytics_report($1,$2,$3) as report',[admin,from,to])).rows[0].report;
+    assert.equal(report.totals.sessions,5);assert.equal(report.totals.landing_sessions,3);
+    assert.deepEqual(report.sections.map(row=>[row.section_id,row.sessions]),[
+      ['por-dentro',0],['planos',2],['como-funciona',0],['incluido',0],['duvidas',1],
+    ]);
+    const access=(await db.query("select has_function_privilege('anon','public.sp_analytics_report(uuid,timestamptz,timestamptz)','execute') as allowed")).rows[0];
+    assert.equal(access.allowed,false);
+    await assert.rejects(db.query('select public.sp_analytics_report($1,$2,$3)',[session,from,to]),/Administrator required/);
+  }finally{await db.close();}
 });
 
 test('SQL mantém eventos privados, vincula checkout e gera receita somente pela mudança confirmada do pedido',async()=>{
