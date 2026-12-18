@@ -1,6 +1,28 @@
 -- First-party, privacy-minimized funnel analytics for Simulou Passou.
 -- Browser events are diagnostic. Revenue events are emitted by the order trigger.
 
+-- Aggregate external snapshots never become browser sessions or heatmap events.
+create table if not exists simulou_passou_private.analytics_external_reports (
+  provider text not null check(provider='meta'),
+  dataset_id text not null check(dataset_id ~ '^[0-9]{5,32}$'),
+  dataset_name text not null check(length(dataset_name) between 1 and 160),
+  integration text not null default 'browser' check(integration in ('browser','server','mixed')),
+  period_from date not null,
+  period_to date not null,
+  observed_at timestamptz not null default now(),
+  page_views integer not null check(page_views>=0),
+  view_content integer not null check(view_content>=0),
+  initiate_checkout integer not null check(initiate_checkout>=0),
+  add_to_cart integer not null check(add_to_cart>=0),
+  add_payment_info integer not null check(add_payment_info>=0),
+  purchases integer not null check(purchases>=0),
+  primary key(provider,dataset_id,period_from,period_to),
+  check(period_to>=period_from and period_to-period_from<=370)
+);
+alter table simulou_passou_private.analytics_external_reports enable row level security;
+revoke all on simulou_passou_private.analytics_external_reports from public,anon,authenticated;
+grant select on simulou_passou_private.analytics_external_reports to service_role;
+
 create table if not exists simulou_passou_private.analytics_events (
   event_id uuid primary key,
   session_id uuid not null,
@@ -231,6 +253,10 @@ begin
   with scoped as (
     select * from simulou_passou_private.analytics_events
     where occurred_at>=p_from and occurred_at<p_to
+  ), external_reports as (
+    select * from simulou_passou_private.analytics_external_reports
+    where period_from>=(p_from at time zone 'America/Sao_Paulo')::date
+      and period_to<=(p_to at time zone 'America/Sao_Paulo')::date
   ), payment_dates as (
     select order_id,min(created_at) filter(where status='paid') as paid_at,
       min(created_at) filter(where status='cancelled') as cancelled_at,
@@ -353,8 +379,9 @@ begin
       'page_views',(select count(*) from scoped where event_name='page_view'),
       'landing_page_views',(select count(*) from scoped where event_name='page_view' and path='/'),
       'validation_sessions',(select count(distinct session_id) from scoped where utm_campaign in ('validacao-painel-20261216','validacao-rastreamento-20261217')),
-      'external_history_imported',false
+      'external_history_imported',exists(select 1 from external_reports)
     ),
+    'external_reports',coalesce((select jsonb_agg(to_jsonb(x) order by x.period_to desc,x.observed_at desc) from external_reports x),'[]'::jsonb),
     'campaigns',coalesce((select jsonb_agg(to_jsonb(c) order by c.purchases desc,c.sessions desc) from campaign_rows c),'[]'::jsonb),
     'devices',coalesce((select jsonb_agg(to_jsonb(d) order by d.sessions desc) from device_rows d),'[]'::jsonb),
     'ctas',coalesce((select jsonb_agg(to_jsonb(c) order by c.clicks desc) from cta_rows c),'[]'::jsonb),
