@@ -12,7 +12,7 @@ Não são coletados dados novos: o relatório utiliza os eventos `section_view` 
 
 ## Publicação
 
-1. Executar `cloud/analytics-heatmap.sql` no projeto `xtljarsgajzhdnaseyrs`. O script substitui somente a função de relatório; mantém as permissões restritas ao servidor e a verificação de administrador. Ele substitui a migração anterior `analytics-section-reach.sql`, que não deve ser reaplicada depois.
+1. Executar `cloud/analytics-history.sql` no projeto `xtljarsgajzhdnaseyrs`. O script substitui somente a função de relatório; mantém as permissões restritas ao servidor e a verificação de administrador. Ele substitui as migrações anteriores `analytics-section-reach.sql` e `analytics-heatmap.sql`, que não devem ser reaplicadas depois.
 2. Publicar os arquivos atualizados de `public/` pelo repositório e EasyPanel.
 3. Conferir o relatório autenticado e uma visita às seções, sem gerar cobrança.
 
@@ -41,3 +41,19 @@ Uma parada estimada é uma sessão que abriu a página de vendas, não avançou 
 Abertura usa as visitas à página como base. Benefícios e demonstração começam a registrar alcance após esta atualização; eventos antigos não são reconstruídos. O coletor usa `section_view`, sem campos de formulário ou novos fornecedores. Cada bloco é contado uma vez por sessão, com renovação da deduplicação após expirar a sessão.
 
 Validação local: 17 casos aprovados entre os testes de relatório, interface e eventos comerciais; sintaxe dos arquivos JavaScript e layout móvel conferidos. Foram verificados checkout direto, período, sessões em andamento, retorno para seções anteriores, deduplicação e proteção administrativa. Publicação deste mapa deve ser confirmada após o deploy.
+
+### Publicação do mapa confirmada
+
+- Migração `analytics-heatmap.sql` executada com sucesso no projeto de produção. Consulta do relatório confirmou oito blocos e a separação entre andamento, checkout e paradas.
+- Os nove arquivos enviados coincidiram com as fontes locais testadas. [PR #4](https://github.com/simuloupassou26/simulou-passou/pull/4) integrada no commit `b9b56de1a38f8266974b0e9d630230462220cded`.
+- EasyPanel confirmou `Success` em 18/12/2026 às 01:22:03 UTC (17/12 às 22:22:03 em São Paulo). O aviso ao atualizar status do GitHub permaneceu sem impedir publicação.
+- Os quatro arquivos públicos atualizados responderam HTTP200 e coincidiram integralmente com os arquivos locais, descontadas terminações de linha.
+- Painel autenticado exibiu o mapa e abriu o detalhamento de planos: quatro visitas à página, duas chegaram ao checkout, nenhuma em andamento e duas paradas estimadas. A amostra inclui validações, não uma avaliação comercial confiável.
+
+## Reconciliação do histórico
+
+A auditoria encontrou dois pedidos pagos em produção antes do primeiro evento da base própria: R$ 69,90 e R$ 39,90. O relatório anterior lia apenas `analytics_events` e deixava essas vendas de fora. O novo bloco `sales` consulta as confirmações em `payment_events`, uma vez por pedido, exclui o ambiente de teste e usa a data da primeira confirmação. Eventos de compra já registrados são usados como alternativa; a data de atualização do pedido pago é a última alternativa e fica sinalizada como estimada.
+
+O total de vendas e a receita bruta incluem esse histórico. O funil, as campanhas, os dispositivos e o mapa continuam usando somente visitas efetivamente registradas. Um evento financeiro sem visualização não cria uma sessão de navegação. Vendas sem visita vinculada aparecem explicitamente, sem atribuição de campanha ou taxa inventada. Estornos e cancelamentos usam o histórico de pedidos, sem alterar pedidos, pagamentos ou eventos.
+
+A cobertura mostra o primeiro `page_view` disponível, visualizações versus sessões e as campanhas internas de validação conhecidas. Selecionar 30 dias não reconstrói acessos anteriores ao coletor. O histórico externo do Pixel/Meta continua indicado como não importado até existir uma fonte confirmada. Registros agregados externos não permitem reconstruir o mapa de calor histórico.
