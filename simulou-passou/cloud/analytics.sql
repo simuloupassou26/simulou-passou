@@ -233,6 +233,22 @@ begin
     where occurred_at>=p_from and occurred_at<p_to
   ), landing_sessions as (
     select distinct session_id from scoped where event_name='page_view' and path='/'
+  ), page_sections(section_id,position) as (
+    values ('abertura',0),('por-dentro',1),('planos',2),('beneficios',3),('demonstracao',4),('como-funciona',5),('incluido',6),('duvidas',7)
+  ), landing_journeys as (
+    select l.session_id,max(e.occurred_at) as last_at,
+      bool_or(e.event_name in ('begin_checkout','checkout_submit','checkout_created','purchase') or e.path like '/checkout%') as advanced,
+      coalesce(max(s.position),0) as furthest
+    from landing_sessions l join scoped e using(session_id)
+    left join page_sections s on e.event_name='section_view' and e.path='/' and s.section_id=e.section_id
+    group by l.session_id
+  ), heatmap_rows as (
+    select s.section_id,s.position,
+      case when s.position=0 then (select count(*) from landing_sessions)
+        else (select count(distinct e.session_id) from scoped e join landing_sessions l using(session_id)
+          where e.event_name='section_view' and e.path='/' and e.section_id=s.section_id) end::integer as reached,
+      (select count(*) from landing_journeys j where not j.advanced and j.last_at<=least(p_to,now())-interval '30 minutes' and j.furthest=s.position)::integer as stopped
+    from page_sections s
   ), section_rows as (
     select sections.section_id,sections.position,count(distinct e.session_id)::integer as sessions
     from (values ('por-dentro',1),('planos',2),('como-funciona',3),('incluido',4),('duvidas',5)) as sections(section_id,position)
@@ -305,6 +321,13 @@ begin
     'devices',coalesce((select jsonb_agg(to_jsonb(d) order by d.sessions desc) from device_rows d),'[]'::jsonb),
     'ctas',coalesce((select jsonb_agg(to_jsonb(c) order by c.clicks desc) from cta_rows c),'[]'::jsonb),
     'sections',coalesce((select jsonb_agg(to_jsonb(s) order by s.position) from section_rows s),'[]'::jsonb),
+    'heatmap',jsonb_build_object(
+      'sessions',(select count(*) from landing_sessions),
+      'advanced_sessions',(select count(*) from landing_journeys where advanced),
+      'active_sessions',(select count(*) from landing_journeys where not advanced and last_at>least(p_to,now())-interval '30 minutes'),
+      'stopped_sessions',(select count(*) from landing_journeys where not advanced and last_at<=least(p_to,now())-interval '30 minutes'),
+      'rows',(select jsonb_agg(to_jsonb(h) order by h.position) from heatmap_rows h)
+    ),
     'daily',coalesce((select jsonb_agg(to_jsonb(d) order by d.day) from daily_rows d),'[]'::jsonb)
   ) into report;
   return report;
