@@ -231,6 +231,14 @@ begin
   with scoped as (
     select * from simulou_passou_private.analytics_events
     where occurred_at>=p_from and occurred_at<p_to
+  ), landing_sessions as (
+    select distinct session_id from scoped where event_name='page_view' and path='/'
+  ), section_rows as (
+    select sections.section_id,sections.position,count(distinct e.session_id)::integer as sessions
+    from (values ('por-dentro',1),('planos',2),('como-funciona',3),('incluido',4),('duvidas',5)) as sections(section_id,position)
+    left join scoped e on e.event_name='section_view' and e.path='/' and e.section_id=sections.section_id
+      and e.session_id in (select session_id from landing_sessions)
+    group by sections.section_id,sections.position
   ), sessions as (
     select session_id,
       bool_or(event_name='page_view') as visited,
@@ -253,6 +261,7 @@ begin
     from scoped group by session_id
   ), totals as (
     select count(*)::integer as sessions,
+      (select count(*)::integer from landing_sessions) as landing_sessions,
       count(*) filter(where pricing)::integer as pricing_sessions,
       count(*) filter(where clicked)::integer as cta_sessions,
       count(*) filter(where began_checkout)::integer as checkout_sessions,
@@ -295,6 +304,7 @@ begin
     'campaigns',coalesce((select jsonb_agg(to_jsonb(c) order by c.purchases desc,c.sessions desc) from campaign_rows c),'[]'::jsonb),
     'devices',coalesce((select jsonb_agg(to_jsonb(d) order by d.sessions desc) from device_rows d),'[]'::jsonb),
     'ctas',coalesce((select jsonb_agg(to_jsonb(c) order by c.clicks desc) from cta_rows c),'[]'::jsonb),
+    'sections',coalesce((select jsonb_agg(to_jsonb(s) order by s.position) from section_rows s),'[]'::jsonb),
     'daily',coalesce((select jsonb_agg(to_jsonb(d) order by d.day) from daily_rows d),'[]'::jsonb)
   ) into report;
   return report;
