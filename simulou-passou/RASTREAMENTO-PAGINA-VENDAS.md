@@ -66,6 +66,24 @@ O bloco “Histórico da Meta · importação pontual” exibe as seis contagens
 
 `cloud/analytics-history.sql` instala a tabela privada e atualiza o relatório. Dados reais de importação devem ser inseridos somente no banco autorizado; não colocar os totais privados no repositório público. Reimportar a mesma combinação de fonte, conjunto de dados e período deve atualizar esse resumo, sem criar uma segunda cópia.
 
+## Sincronização automática da Meta
+
+A função dedicada `simulou-passou-meta-sync` consulta somente `GET /v27.0/1922189732103836/stats`, com `aggregation=event_total_counts` e `event_source=WEB_ONLY`. A janela respeita o limite recente da API: seis dias anteriores e o dia disponível até 30 minutos antes da consulta. Cada dia usa os limites de São Paulo, os seis eventos comerciais conhecidos e paginação com origem fixa. Nenhum evento é enviado para a Meta.
+
+O token fica exclusivamente no segredo `SP_META_STATS_TOKEN` das Edge Functions do projeto. O nome do segredo, e não o seu valor, aparece no código. A autorização deve permitir leitura das estatísticas deste Pixel; preferir `ads_read` e acesso de análise ao ativo, verificando o resultado real da API antes de ampliar qualquer permissão. O token da Conversions API para envio de eventos pode não permitir essa leitura. Não pedir nem guardar o token no chat ou no GitHub.
+
+O agendamento `simulou-passou-meta-sync` roda a cada 30 minutos e utiliza a credencial de serviço já armazenada no Vault. A função valida a autoridade do processo, limita concorrência por concessão de três minutos e só grava o lote após receber todos os dias. Falhas não apagam nem zeram dados existentes. Erros guardados são códigos permitidos; respostas brutas da Meta, URLs de paginação e tokens não são persistidos.
+
+`analytics_meta_daily` mantém os totais recebidos por dia, com datas de cobertura e conferência. Releituras substituem o mesmo dia para incorporar correções, preservando dias antigos. `analytics_meta_sync` registra ativação, última tentativa, último sucesso e erro. Ambas as tabelas têm RLS e acesso restrito ao servidor. O relatório não expõe o identificador de concessão.
+
+O painel mostra o estado da conexão, período realmente disponível e última sincronização. Contagens automáticas continuam separadas das importações pontuais e dos pedidos confirmados. A tela consulta o relatório a cada minuto quando está visível, preserva blocos de calor abertos e descarta respostas de outra rota. Em falha, mantém os valores anteriores e informa que a tela não atualizou.
+
+Instalação: aplicar o `analytics-history.sql` atualizado; gerar `dist/meta-sync/index.ts` com `node cloud/build-meta-sync.mjs`; publicar esse arquivo na nova Edge Function dedicada e publicar os arquivos públicos atualizados. A configuração inicial fica **pausada** (`enabled=false`). Depois de salvar a autorização no segredo e conferir as permissões, ativar o registro correspondente no banco, invocar a função com o processo autorizado e confirmar `last_success_at`, os totais recebidos e a execução do agendamento. Não declarar a sincronização ativa antes dessa conferência.
+
+Validação local: 18 testes de relatório, worker, persistência e atualização de tela aprovados. Referências: [Meta Pixel Stats](https://developers.facebook.com/documentation/ads-commerce/marketing-api/reference/ads-pixel/stats) e [agendamento de funções Supabase](https://supabase.com/docs/guides/functions/schedule-functions).
+
+Publicação conferida em 18/12/2026: 11 testes de analytics aprovados, cinco arquivos comparados com as fontes locais e [PR #6](https://github.com/simuloupassou26/simulou-passou/pull/6) integrada no commit `c054e83d3c59ca014668188a51d017dd489ff451`. EasyPanel confirmou sucesso às 14:51:51 UTC. O painel autenticado exibiu o resumo com fonte, período, totais e indicação de importação pontual, mantendo vendas e navegação próprias separadas. Consulta confirmou RLS ativa e ausência de leitura anônima. Security Advisor reexecutado: zero erros; o aviso de proteção de senhas vazadas já existia e não está relacionado à importação. Nenhuma configuração de autenticação foi alterada.
+
 ### Correção publicada e conferida em 18/12/2026
 
 - 19 testes aprovados; sintaxe JavaScript e diferenças de whitespace conferidas.
