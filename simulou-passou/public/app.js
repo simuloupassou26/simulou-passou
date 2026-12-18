@@ -66,7 +66,7 @@ function landing() {
   ];
   return `${header()}
     <main id="main" class="public-wrap landing-page">
-      <section class="hero">
+      <section id="abertura" class="hero">
         <div>
           <div class="eyebrow">Simulador de provas e certificações</div>
           <h1>Treine antes da prova.<br>Chegue mais <em>preparado.</em></h1>
@@ -107,11 +107,11 @@ function landing() {
         ${pricing}
         ${data.local||!data.checkoutEnabled?'<p class="pricing-payment">Compras ainda indisponíveis.</p>':''}
       </section>
-      <section class="section">
+      <section id="beneficios" class="section">
         <div class="section-head"><div><div class="eyebrow">Prática que orienta sua preparação</div><h2>Descubra seus pontos fortes.<br>Encontre o que precisa revisar.</h2></div><p>Uma simulação mostra como você respondeu. A revisão ajuda a decidir o próximo passo.</p></div>
         <div class="benefits">${benefits.map(([i,t,p])=>`<div class="benefit">${icon(i,25)}<h3>${t}</h3><p>${p}</p></div>`).join('')}</div>
       </section>
-      <section class="section"><div class="card">
+      <section id="demonstracao" class="section"><div class="card">
         <div class="section-head"><div><div class="eyebrow">Demonstração gratuita</div><h2>Experimente 5 questões</h2></div><p>Pratique com uma amostra de PQO Operações e confira o gabarito comentado ao finalizar.</p></div>
         ${link('Iniciar demo', '#/demo', 'gold')}
       </div></section>
