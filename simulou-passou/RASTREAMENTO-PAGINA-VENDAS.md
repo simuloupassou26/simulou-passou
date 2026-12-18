@@ -57,3 +57,21 @@ A auditoria encontrou dois pedidos pagos em produção antes do primeiro evento 
 O total de vendas e a receita bruta incluem esse histórico. O funil, as campanhas, os dispositivos e o mapa continuam usando somente visitas efetivamente registradas. Um evento financeiro sem visualização não cria uma sessão de navegação. Vendas sem visita vinculada aparecem explicitamente, sem atribuição de campanha ou taxa inventada. Estornos e cancelamentos usam o histórico de pedidos, sem alterar pedidos, pagamentos ou eventos.
 
 A cobertura mostra o primeiro `page_view` disponível, visualizações versus sessões e as campanhas internas de validação conhecidas. Selecionar 30 dias não reconstrói acessos anteriores ao coletor. O histórico externo do Pixel/Meta continua indicado como não importado até existir uma fonte confirmada. Registros agregados externos não permitem reconstruir o mapa de calor histórico.
+
+## Resumos externos da Meta
+
+`analytics_external_reports` armazena apenas totais agregados conferidos no Gerenciador de Eventos, com fonte, integração, período completo e data da conferência. A tabela é privada, tem RLS e não concede leitura ou escrita a clientes anônimos/autenticados. O relatório administrativo recebe os resumos por sua função existente; não há API pública de importação.
+
+O bloco “Histórico da Meta · importação pontual” exibe as seis contagens e informa que não atualiza automaticamente. Um resumo só aparece quando todo o seu período cabe no intervalo selecionado em São Paulo. Períodos sobrepostos não são somados, nem recortados ou distribuídos por dia. Totais externos não alimentam sessões, campanhas, taxas ou mapa de calor da coleta própria; vendas do site continuam vindo dos pedidos confirmados. A captura histórica não é uma integração automática com a Marketing API.
+
+`cloud/analytics-history.sql` instala a tabela privada e atualiza o relatório. Dados reais de importação devem ser inseridos somente no banco autorizado; não colocar os totais privados no repositório público. Reimportar a mesma combinação de fonte, conjunto de dados e período deve atualizar esse resumo, sem criar uma segunda cópia.
+
+### Correção publicada e conferida em 18/12/2026
+
+- 19 testes aprovados; sintaxe JavaScript e diferenças de whitespace conferidas.
+- Cinco arquivos da branch `codex/analytics-history-reconciliation` coincidiram com as fontes locais. [PR #5](https://github.com/simuloupassou26/simulou-passou/pull/5) integrada no commit `2dc0da2bb9a80e59f6452b1e7dae931adecb999f`.
+- EasyPanel confirmou `Success` às 14:07:58 UTC. O arquivo público `cloud-ui.js` respondeu HTTP200 e coincidiu com a fonte local.
+- Painel autenticado em 30 dias confirmou duas vendas, R$ 109,80 de receita bruta e duas compras sem visita vinculada. Nenhuma dessas datas precisou ser estimada.
+- Primeiro `page_view` disponível: 16/12/2026 às 20:16 em São Paulo. O evento mais antigo de 15/12 era financeiro e não representa uma visita.
+- Uma visita de validação identificada pela campanha interna existente chegou ao relatório: dez visualizações, cinco sessões com visualização e quatro sessões com campanhas de validação. Eventos financeiros sem navegação deixaram de inflar a contagem de sessões. Não houve cobrança nem alteração de pedidos.
+- A conta/Pixel da Meta permanece pendente de identificação. A janela de anúncios encontrada na máquina estava em outro projeto. A consulta à configuração pública do contêiner GTM não retornou um identificador explícito do Pixel pelo campo esperado. Nenhum histórico externo foi importado.
