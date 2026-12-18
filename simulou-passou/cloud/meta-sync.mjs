@@ -37,7 +37,7 @@ export function parseMetaCounts(rows){
 export function createMetaSyncWorker({supabaseUrl,serviceKey,publishableKey,metaToken,graphVersion='v27.0',fetchImpl=fetch,now=()=>Date.now()}){
   if(!/^https:\/\/[a-z0-9]{20}\.supabase\.(?:co|in)$/.test(supabaseUrl||'')||!serviceKey||!publishableKey||!/^v\d{2}\.0$/.test(graphVersion))throw new Error('Invalid sync configuration');
   const rpc=async(name,body,token=serviceKey)=>{
-    let response;try{response=await fetchImpl(supabaseUrl+'/rest/v1/rpc/'+name,{method:'POST',headers:{apikey:publishableKey,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(10000)});}catch{throw safeError('storage_unavailable');}
+    let response;try{response=await fetchImpl(supabaseUrl+'/rest/v1/rpc/'+name,{method:'POST',headers:{apikey:token===serviceKey?serviceKey:publishableKey,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(10000)});}catch{throw safeError('storage_unavailable');}
     const data=await response.json().catch(()=>null);
     if(!response.ok)throw safeError('storage_unavailable');return data;
   };
