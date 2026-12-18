@@ -25,8 +25,8 @@ test('worker lê só estatísticas, pagina em origem fixa e grava um lote comple
   const calls=[];let firstPage=true,saved;
   const handler=createMetaSyncWorker({...options,fetchImpl:async(url,init)=>{
     const address=String(url);calls.push({address,init});
-    if(address.endsWith('/sp_meta_sync_claim'))return response({token});
-    if(address.endsWith('/sp_meta_sync_finish')){saved=JSON.parse(init.body);return response(true);}
+    if(address.endsWith('/sp_meta_sync_claim')){assert.equal(init.headers.apikey,service);return response({token});}
+    if(address.endsWith('/sp_meta_sync_finish')){assert.equal(init.headers.apikey,service);saved=JSON.parse(init.body);return response(true);}
     assert.match(address,/^https:\/\/graph\.facebook\.com\/v27\.0\/1922189732103836\/stats\?/);
     assert.equal(init.headers.Authorization,'Bearer '+meta);assert.equal(init.redirect,'error');assert.doesNotMatch(address,/private-meta|access_token/);
     const params=new URL(address).searchParams;assert.equal(params.get('event_source'),'WEB_ONLY');assert.equal(params.get('aggregation'),'event_total_counts');
@@ -43,7 +43,7 @@ test('worker rejeita credencial forjada, respeita pausa e preserva dados em falh
   const seen=[];
   const handler=createMetaSyncWorker({...options,fetchImpl:async(url,init)=>{
     const path=String(url);seen.push({path,body:init.body});
-    if(path.endsWith('/sp_checkout_known'))return new Response('{}',{status:403});
+    if(path.endsWith('/sp_checkout_known')){assert.equal(init.headers.apikey,'public-key');return new Response('{}',{status:403});}
     if(path.endsWith('/sp_meta_sync_claim'))return response({token});
     if(path.endsWith('/sp_meta_sync_finish'))return response(true);
     return new Response(JSON.stringify({error:{code:190,message:meta}}),{status:400});
