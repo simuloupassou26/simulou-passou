@@ -7,11 +7,11 @@ import {commerceItem,createMarketing} from '../public/marketing-events.js';
 import {createCloudGateway} from '../cloud/gateway.mjs';
 const tx='11111111-1111-4111-8111-111111111111';
 const data={production:true,offers:{module:3990,all:6990},preparations:[{id:'ancord',name:'ANCORD',track:'pqo',status:'published'}],user:{name:'NEVER_SEND',email:'secret@example.test',password:'NEVER_SEND'}};
-function fixture(url='https://simuloupassou.com.br/'){
+function fixture(url='https://simuloupassou.com.br/',clock){
  const store=new Map(),calls=[];
  const win={location:new URL(url),innerWidth:390,document:{visibilityState:'visible',referrer:'https://www.facebook.com/'},crypto:webcrypto,navigator:{locks:{request:async(_,fn)=>fn()}},localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)}};
  let receipt={status:'pending'};
- const tracker=createMarketing({win,getData:()=>data,api:async(path,options)=>{calls.push({path,options});return path.startsWith('/conversions/')?receipt:{accepted:options?.body?.events?.length||0};}});
+ const tracker=createMarketing({win,getData:()=>data,now:clock,api:async(path,options)=>{calls.push({path,options});return path.startsWith('/conversions/')?receipt:{accepted:options?.body?.events?.length||0};}});
  return {win,tracker,store,calls,set receipt(value){receipt=value;},events:()=>win.dataLayer?.filter(x=>x.event)||[]};
 }
 const route=(base='',query='')=>({parts:base?[base]:[],query:new URLSearchParams(query)});
@@ -65,6 +65,29 @@ test('commercial clicks reach both the existing GTM event and the own CTA funnel
  assert.deepEqual(clicks.map(e=>[e.event_name,e.cta_id,e.offer]),[['cta_click','planos-pacote','all'],['cta_click','header-modulo','module']]);
  assert.deepEqual(f.events().map(e=>e.event),['add_to_cart','add_to_cart']);
  assert.ok(clicks.every(e=>/^[0-9a-f-]{36}$/.test(e.event_id)));
+});
+
+test('mapa registra os oito blocos públicos uma vez por sessão e renova a coleta após inatividade',async()=>{
+ let time=Date.now();const f=fixture(undefined,()=>time),observers=[];
+ const ids=['abertura','por-dentro','planos','beneficios','demonstracao','como-funciona','incluido','duvidas'];
+ f.win.document.getElementById=id=>ids.includes(id)?{id}:null;
+ f.win.IntersectionObserver=class{
+  constructor(callback){this.callback=callback;this.targets=[];observers.push(this);}
+  observe(target){this.targets.push(target);}
+  unobserve(){}
+  disconnect(){}
+ };
+ f.tracker.observeSections();assert.deepEqual(observers[0].targets.map(x=>x.id),ids);
+ const entry={isIntersecting:true,target:{id:'beneficios'}};
+ observers[0].callback([entry]);observers[0].callback([entry]);
+ await new Promise(resolve=>setImmediate(resolve));
+ time+=31*60000;f.tracker.observeSections();observers[1].callback([entry]);
+ await new Promise(resolve=>setImmediate(resolve));
+ const events=f.calls.flatMap(c=>c.options?.body?.events||[]);
+ assert.equal(events.length,2);assert.ok(events.every(e=>e.event_name==='section_view'&&e.section_id==='beneficios'));
+ assert.notEqual(events[0].session_id,events[1].session_id);
+ assert.doesNotMatch(JSON.stringify(events),/NEVER_SEND|secret@example|password/);
+ assert.equal(f.events().length,0);
 });
 test('receipt SQL isolates owners and guests and never includes buyer details',async()=>{
  const db=new PGlite();

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {PGlite} from '@electric-sql/pglite';
 import {createCloudGateway,sanitizeAnalyticsAttribution,sanitizeAnalyticsBatch} from '../cloud/gateway.mjs';
-import {cloudAnalytics} from '../public/cloud-ui.js';
+import {cloudAnalytics,cloudHeatmap} from '../public/cloud-ui.js';
 
 const session='11111111-1111-4111-8111-111111111111';
 const event='22222222-2222-4222-8222-222222222222';
@@ -55,6 +55,51 @@ test('alcance distingue ausência de visitas de relatório ainda não atualizado
   const helpers={stat:()=>'',link:()=>'',notice:()=>'',E:String,money:String,badge:()=>''};
   assert.match(cloudAnalytics({totals:{landing_sessions:0},sections:[]},helpers),/Ainda não há visitas à página de vendas/);
   assert.match(cloudAnalytics({totals:{sessions:5}},helpers),/relatório de alcance das seções está aguardando atualização/);
+});
+
+test('mapa mostra alcance, sessões em andamento e paradas, com rótulos seguros e sem afirmar causa',()=>{
+  const E=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const heatmap={sessions:10,advanced_sessions:2,active_sessions:3,stopped_sessions:5,rows:[
+    {section_id:'abertura',reached:10,stopped:2},{section_id:'planos',reached:5,stopped:3},{section_id:'<script>bad</script>',reached:0,stopped:0}]};
+  const html=cloudHeatmap(heatmap,{E,pct:n=>n.toFixed(1)+'%'});
+  assert.match(html,/Mapa de calor e pontos de parada/);assert.match(html,/<strong>3<\/strong> ainda em andamento/);
+  assert.match(html,/Mais paradas registradas: <strong>Planos e preços<\/strong>/);
+  assert.match(html,/heatmap-reach-4/);assert.match(html,/heatmap-reach-2/);assert.match(html,/heatmap-stop-3/);
+  assert.match(html,/30 minutos/);assert.match(html,/sem revelar o motivo/);
+  assert.doesNotMatch(html,/<script>|NaN|Infinity/);assert.match(html,/&lt;script&gt;bad/);
+  assert.match(cloudHeatmap({sessions:0,rows:[]},{E,pct:String}),/quando houver visitas/);
+  assert.match(cloudHeatmap({...heatmap,stopped_sessions:0,rows:[{section_id:'abertura',reached:10,stopped:0}]},{E,pct:String}),/As paradas aparecerão após 30 minutos/);
+});
+
+test('mapa estima parada só em visita inativa sem checkout e usa maior profundidade, mesmo após voltar ao topo',async()=>{
+  const db=new PGlite();
+  try{
+    await db.exec(`create role anon;create role authenticated;create role service_role bypassrls;create schema simulou_passou_private;
+      create table simulou_passou_private.administrators(user_id uuid primary key);
+      create table simulou_passou_private.orders(id uuid primary key,provider_mode text,status text,offer text,prep_id text,amount integer);`);
+    await db.exec(readFileSync(new URL('../cloud/analytics.sql',import.meta.url),'utf8'));
+    await db.exec(readFileSync(new URL('../cloud/analytics-heatmap.sql',import.meta.url),'utf8'));
+    await db.query('insert into simulou_passou_private.administrators values($1)',[admin]);
+    const ids=Array.from({length:6},()=>crypto.randomUUID()),old=new Date(Date.now()-60*60000).toISOString();
+    const add=async(i,name,path='/',section=null,time=old)=>db.query(`insert into simulou_passou_private.analytics_events(event_id,session_id,event_name,path,section_id,occurred_at)
+      values($1,$2,$3,$4,$5,$6)`,[crypto.randomUUID(),ids[i],name,path,section,time]);
+    for(let i=0;i<5;i++)await add(i,'page_view');
+    await add(1,'section_view','/','planos');
+    await add(1,'section_view','/','por-dentro',new Date(Date.now()-50*60000).toISOString());
+    await add(2,'section_view','/','planos',at);
+    await add(3,'section_view','/','planos');await add(3,'page_view','/checkout?offer=all');
+    await add(4,'section_view','/','beneficios');await add(4,'section_view','/','unknown');
+    await add(5,'page_view','/checkout');
+    const report=(await db.query('select public.sp_analytics_report($1,$2,$3) as report',[admin,from,to])).rows[0].report;
+    assert.equal(report.heatmap.sessions,5);assert.equal(report.heatmap.stopped_sessions,3);
+    assert.equal(report.heatmap.active_sessions,1);assert.equal(report.heatmap.advanced_sessions,1);
+    assert.equal(report.heatmap.rows.length,8);
+    assert.deepEqual(report.heatmap.rows.filter(r=>r.stopped).map(r=>[r.section_id,r.stopped]),[['abertura',1],['planos',1],['beneficios',1]]);
+    assert.equal(report.heatmap.rows.find(r=>r.section_id==='abertura').reached,5);
+    assert.equal(report.heatmap.rows.find(r=>r.section_id==='planos').reached,3);
+    const current=(await db.query('select public.sp_analytics_report($1,$2,$3) as report',[admin,new Date(Date.now()-20*60000).toISOString(),to])).rows[0].report;
+    assert.equal(current.heatmap.sessions,0);assert.equal(current.heatmap.stopped_sessions,0);
+  }finally{await db.close();}
 });
 
 test('alcance usa sessões da página no período e deduplica seções sem misturar checkout direto',async()=>{

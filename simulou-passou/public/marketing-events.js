@@ -16,6 +16,7 @@ export function commerceItem(data,offer,prep){
 export function createMarketing({win=window,getData,api,hosts=['simuloupassou.com.br','www.simuloupassou.com.br'],now=()=>Date.now()}){
   let lastPage='',lastPaymentReturn='',busy=false,analyticsBusy=false,sectionObserver;
   const analyticsQueue=[],seenSections=new Set();
+  let observedSession='';
   const enabled=()=>hosts.includes(win.location.hostname)&&getData()?.production===true;
   const readJson=(key,fallback)=>{try{return JSON.parse(win.localStorage.getItem(key)||'null')??fallback;}catch{return fallback;}};
   const read=(key)=>{try{const value=JSON.parse(win.localStorage.getItem(key)||'[]');return Array.isArray(value)?value:[];}catch{return [];}};
@@ -153,7 +154,9 @@ export function createMarketing({win=window,getData,api,hosts=['simuloupassou.co
   function observeSections(){
     sectionObserver?.disconnect?.();
     if(!enabled()||typeof win.IntersectionObserver!=='function')return;
-    const sections=['por-dentro','planos','como-funciona','incluido','duvidas'].map(id=>win.document.getElementById?.(id)).filter(Boolean);
+    const currentSession=session();
+    if(currentSession!==observedSession){seenSections.clear();observedSession=currentSession;}
+    const sections=['abertura','por-dentro','planos','beneficios','demonstracao','como-funciona','incluido','duvidas'].map(id=>win.document.getElementById?.(id)).filter(Boolean);
     sectionObserver=new win.IntersectionObserver(entries=>{
       for(const entry of entries)if(entry.isIntersecting&&!seenSections.has(entry.target.id)){
         seenSections.add(entry.target.id);capture('section_view',{path:'/',section_id:entry.target.id});sectionObserver.unobserve(entry.target);
