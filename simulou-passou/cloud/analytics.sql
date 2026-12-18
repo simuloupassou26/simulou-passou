@@ -23,6 +23,81 @@ alter table simulou_passou_private.analytics_external_reports enable row level s
 revoke all on simulou_passou_private.analytics_external_reports from public,anon,authenticated;
 grant select on simulou_passou_private.analytics_external_reports to service_role;
 
+create table if not exists simulou_passou_private.analytics_meta_sync (
+  dataset_id text primary key check(dataset_id ~ '^[0-9]{5,32}$'),
+  dataset_name text not null,
+  enabled boolean not null default false,
+  status text not null default 'waiting' check(status in ('waiting','running','ready','error')),
+  last_attempt_at timestamptz,last_success_at timestamptz,
+  next_attempt_at timestamptz not null default now(),
+  error_code text,claim_token uuid,lease_until timestamptz
+);
+create table if not exists simulou_passou_private.analytics_meta_daily (
+  dataset_id text not null references simulou_passou_private.analytics_meta_sync(dataset_id),
+  day date not null,coverage_from timestamptz not null,coverage_to timestamptz not null,
+  observed_at timestamptz not null default now(),
+  page_views integer not null check(page_views>=0),view_content integer not null check(view_content>=0),
+  initiate_checkout integer not null check(initiate_checkout>=0),add_to_cart integer not null check(add_to_cart>=0),
+  add_payment_info integer not null check(add_payment_info>=0),purchases integer not null check(purchases>=0),
+  primary key(dataset_id,day),check(coverage_to>coverage_from)
+);
+alter table simulou_passou_private.analytics_meta_sync enable row level security;
+alter table simulou_passou_private.analytics_meta_daily enable row level security;
+revoke all on simulou_passou_private.analytics_meta_sync,simulou_passou_private.analytics_meta_daily from public,anon,authenticated;
+grant select,insert,update on simulou_passou_private.analytics_meta_sync,simulou_passou_private.analytics_meta_daily to service_role;
+insert into simulou_passou_private.analytics_meta_sync(dataset_id,dataset_name)
+values('1922189732103836','simuloupassou') on conflict(dataset_id) do nothing;
+
+create or replace function public.sp_meta_sync_claim(p_dataset text)
+returns jsonb language plpgsql security invoker set search_path='' as $$
+declare item simulou_passou_private.analytics_meta_sync%rowtype;
+begin
+  update simulou_passou_private.analytics_meta_sync
+  set claim_token=gen_random_uuid(),lease_until=now()+interval '3 minutes',last_attempt_at=now(),status='running'
+  where dataset_id=p_dataset and enabled and next_attempt_at<=now() and (lease_until is null or lease_until<now())
+  returning * into item;
+  if not found then return null;end if;
+  return jsonb_build_object('token',item.claim_token);
+end;
+$$;
+
+create or replace function public.sp_meta_sync_finish(p_dataset text,p_claim uuid,p_days jsonb,p_error text)
+returns boolean language plpgsql security invoker set search_path='' as $$
+declare item simulou_passou_private.analytics_meta_sync%rowtype;
+begin
+  select * into item from simulou_passou_private.analytics_meta_sync
+  where dataset_id=p_dataset and claim_token=p_claim and lease_until>now() for update;
+  if not found then return false;end if;
+  if p_error is not null then
+    update simulou_passou_private.analytics_meta_sync
+    set status=case when p_error in ('credentials_required','authorization_expired','permissions_required') then 'waiting' else 'error' end,
+      error_code=case when p_error in ('credentials_required','authorization_expired','permissions_required','rate_limited','meta_unavailable','invalid_response','incomplete_response','storage_unavailable','claim_expired') then p_error else 'sync_unavailable' end,
+      claim_token=null,lease_until=null,next_attempt_at=now()+interval '60 minutes'
+    where dataset_id=p_dataset;
+    return true;
+  end if;
+  if jsonb_typeof(p_days) is distinct from 'array' or jsonb_array_length(p_days) not between 1 and 7 then raise exception 'Invalid Meta batch';end if;
+  if exists(select 1 from jsonb_to_recordset(p_days) d(day date,coverage_from timestamptz,coverage_to timestamptz,page_views integer,view_content integer,initiate_checkout integer,add_to_cart integer,add_payment_info integer,purchases integer)
+    where day is null or day<(now() at time zone 'America/Sao_Paulo')::date-7 or day>(now() at time zone 'America/Sao_Paulo')::date
+      or coverage_from is distinct from day::timestamp at time zone 'America/Sao_Paulo'
+      or coverage_to is null or coverage_to<=coverage_from or coverage_to>now() or coverage_to>(day+1)::timestamp at time zone 'America/Sao_Paulo'
+      or page_views is null or view_content is null or initiate_checkout is null or add_to_cart is null or add_payment_info is null or purchases is null)
+    or (select count(distinct d->>'day') from jsonb_array_elements(p_days) d)<>jsonb_array_length(p_days)
+  then raise exception 'Invalid Meta days';end if;
+  insert into simulou_passou_private.analytics_meta_daily(dataset_id,day,coverage_from,coverage_to,page_views,view_content,initiate_checkout,add_to_cart,add_payment_info,purchases)
+  select p_dataset,d.day,d.coverage_from,d.coverage_to,d.page_views,d.view_content,d.initiate_checkout,d.add_to_cart,d.add_payment_info,d.purchases
+  from jsonb_to_recordset(p_days) d(day date,coverage_from timestamptz,coverage_to timestamptz,page_views integer,view_content integer,initiate_checkout integer,add_to_cart integer,add_payment_info integer,purchases integer)
+  on conflict(dataset_id,day) do update set coverage_from=excluded.coverage_from,coverage_to=excluded.coverage_to,
+    observed_at=now(),page_views=excluded.page_views,view_content=excluded.view_content,initiate_checkout=excluded.initiate_checkout,
+    add_to_cart=excluded.add_to_cart,add_payment_info=excluded.add_payment_info,purchases=excluded.purchases;
+  update simulou_passou_private.analytics_meta_sync set status='ready',last_success_at=now(),error_code=null,
+    claim_token=null,lease_until=null,next_attempt_at=now()+interval '25 minutes' where dataset_id=p_dataset;
+  return true;
+end;
+$$;
+revoke all on function public.sp_meta_sync_claim(text),public.sp_meta_sync_finish(text,uuid,jsonb,text) from public,anon,authenticated;
+grant execute on function public.sp_meta_sync_claim(text),public.sp_meta_sync_finish(text,uuid,jsonb,text) to service_role;
+
 create table if not exists simulou_passou_private.analytics_events (
   event_id uuid primary key,
   session_id uuid not null,
@@ -257,6 +332,9 @@ begin
     select * from simulou_passou_private.analytics_external_reports
     where period_from>=(p_from at time zone 'America/Sao_Paulo')::date
       and period_to<=(p_to at time zone 'America/Sao_Paulo')::date
+  ), meta_days as (
+    select * from simulou_passou_private.analytics_meta_daily
+    where day>=(p_from at time zone 'America/Sao_Paulo')::date and day<=(p_to at time zone 'America/Sao_Paulo')::date
   ), payment_dates as (
     select order_id,min(created_at) filter(where status='paid') as paid_at,
       min(created_at) filter(where status='cancelled') as cancelled_at,
@@ -382,6 +460,15 @@ begin
       'external_history_imported',exists(select 1 from external_reports)
     ),
     'external_reports',coalesce((select jsonb_agg(to_jsonb(x) order by x.period_to desc,x.observed_at desc) from external_reports x),'[]'::jsonb),
+    'meta_sync',(select jsonb_build_object('dataset_id',s.dataset_id,'dataset_name',s.dataset_name,'enabled',s.enabled,
+      'status',s.status,'last_attempt_at',s.last_attempt_at,'last_success_at',s.last_success_at,'error_code',s.error_code,
+      'coverage_from',(select min(coverage_from) from meta_days d where d.dataset_id=s.dataset_id),
+      'coverage_to',(select max(coverage_to) from meta_days d where d.dataset_id=s.dataset_id),
+      'days',(select count(*) from meta_days d where d.dataset_id=s.dataset_id),
+      'totals',(select jsonb_build_object('page_views',coalesce(sum(page_views),0),'view_content',coalesce(sum(view_content),0),
+        'initiate_checkout',coalesce(sum(initiate_checkout),0),'add_to_cart',coalesce(sum(add_to_cart),0),
+        'add_payment_info',coalesce(sum(add_payment_info),0),'purchases',coalesce(sum(purchases),0)) from meta_days d where d.dataset_id=s.dataset_id))
+      from simulou_passou_private.analytics_meta_sync s where s.dataset_id='1922189732103836'),
     'campaigns',coalesce((select jsonb_agg(to_jsonb(c) order by c.purchases desc,c.sessions desc) from campaign_rows c),'[]'::jsonb),
     'devices',coalesce((select jsonb_agg(to_jsonb(d) order by d.sessions desc) from device_rows d),'[]'::jsonb),
     'ctas',coalesce((select jsonb_agg(to_jsonb(c) order by c.clicks desc) from cta_rows c),'[]'::jsonb),
