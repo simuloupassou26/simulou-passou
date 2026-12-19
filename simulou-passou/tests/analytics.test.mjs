@@ -69,6 +69,58 @@ test('painel evidencia cobertura parcial e vendas históricas sem inventar taxa 
   assert.match(html,/Compra vinculada à navegação/);assert.doesNotMatch(html,/33,3%/);
 });
 
+test('painel mostra testes excluídos e distingue os totais agregados da Meta',()=>{
+  const html=cloudAnalytics({totals:{sessions:3},coverage:{page_views:4,test_filter_applied:true,excluded_test_sessions:5,excluded_test_page_views:18,validation_sessions:5}},
+    {stat:()=>'',link:()=>'',notice:()=>'',E:String,money:String,badge:()=>''},30);
+  assert.match(html,/4 visualizações de página · 3 sessões registradas/);
+  assert.match(html,/5 sessões e 18 visualizações de teste ficaram fora/);
+  assert.match(html,/Acessos sem identificação de teste permanecem/);
+  assert.match(html,/totais agregados da Meta podem incluir testes/);
+  assert.doesNotMatch(html,/sessões incluem campanhas de validação interna/);
+});
+
+test('relatório exclui a sessão inteira marcada como teste, inclusive fora do intervalo, sem apagar eventos',async()=>{
+  const db=new PGlite();
+  try{
+    await db.exec(`create role anon;create role authenticated;create role service_role bypassrls;create schema simulou_passou_private;
+      create table simulou_passou_private.administrators(user_id uuid primary key);
+      create table simulou_passou_private.orders(id uuid primary key,provider_mode text,status text,offer text,prep_id text,amount integer,updated_at timestamptz default now());
+      create table simulou_passou_private.payment_events(event_id text primary key,order_id uuid,status text,created_at timestamptz default now());`);
+    await db.exec(readFileSync(new URL('../cloud/analytics.sql',import.meta.url),'utf8'));
+    await db.exec(readFileSync(new URL('../cloud/analytics-history.sql',import.meta.url),'utf8'));
+    await db.query('insert into simulou_passou_private.administrators values($1)',[admin]);
+    const ids=Array.from({length:5},()=>crypto.randomUUID()),orders=Array.from({length:3},()=>crypto.randomUUID());
+    const old=new Date(Date.now()-60*60000).toISOString(),outside=new Date(Date.parse(from)-1000).toISOString();
+    const add=async(i,name,section=null,campaign=null,time=old,oid=null)=>db.query(`insert into simulou_passou_private.analytics_events(event_id,session_id,event_name,path,section_id,cta_id,utm_campaign,occurred_at,order_id)
+      values($1,$2,$3,'/',$4,$5,$6,$7,$8)`,[crypto.randomUUID(),ids[i],name,section,name==='cta_click'?'planos-pacote':null,campaign,time,oid]);
+    // Ordinary commercial campaign names containing "teste" are not internal validation.
+    await add(0,'page_view',null,'teste-criativo-cliente');await add(0,'section_view','planos');await add(0,'cta_click','planos');
+    await add(1,'page_view',null,'validacao-cliente');
+    await add(2,'page_view',null,'validacao-rastreamento-20261217',outside);
+    for(const i of [2,3,4]){await add(i,'page_view');await add(i,'section_view','duvidas');await add(i,'cta_click','duvidas');await add(i,'begin_checkout');}
+    await add(4,'page_view',null,'validacao-gtm-20261219');
+    for(let i=0;i<orders.length;i++)await db.query("insert into simulou_passou_private.orders values($1,'production','paid','module','ancord',3990,$2)",[orders[i],old]);
+    await db.query(`insert into simulou_passou_private.analytics_attribution(order_id,session_id,path,utm_campaign) values($1,$2,'/checkout','validacao-painel-20261216')`,[orders[0],ids[3]]);
+    // A purchase associated with a marked session also stays out without attribution.
+    await add(2,'purchase',null,null,old,orders[1]);
+    const before=(await db.query('select count(*) as n from simulou_passou_private.analytics_events')).rows[0].n;
+    const report=(await db.query('select public.sp_analytics_report($1,$2,$3) as r',[admin,from,to])).rows[0].r;
+    assert.equal(report.totals.sessions,2);assert.equal(report.totals.cta_sessions,1);assert.equal(report.totals.checkout_sessions,0);
+    assert.equal(report.coverage.test_filter_applied,true);assert.equal(report.coverage.excluded_test_sessions,3);assert.equal(report.coverage.excluded_test_page_views,4);
+    assert.equal(report.coverage.page_views,2);assert.equal(Date.parse(report.coverage.first_event_at),Date.parse(old));
+    assert.equal(report.heatmap.sessions,2);assert.equal(report.heatmap.stopped_sessions,2);assert.equal(report.heatmap.advanced_sessions,0);
+    assert.deepEqual(report.heatmap.rows.filter(r=>r.stopped).map(r=>[r.section_id,r.stopped]),[['abertura',1],['planos',1]]);
+    assert.equal(report.heatmap.rows.find(r=>r.section_id==='duvidas').reached,0);
+    assert.equal(report.ctas.length,1);assert.equal(report.ctas[0].clicks,1);
+    assert.equal(report.campaigns.length,2);assert.ok(report.campaigns.every(r=>!r.campaign.startsWith('validacao-rastreamento')));
+    assert.equal(report.devices.reduce((n,r)=>n+r.sessions,0),2);assert.equal(report.daily.reduce((n,r)=>n+r.sessions,0),2);
+    assert.equal(report.sales.purchases,1);assert.equal(Number(report.sales.revenue_cents),3990);assert.equal(report.sales.unlinked_purchases,1);
+    assert.equal((await db.query('select count(*) as n from simulou_passou_private.analytics_events')).rows[0].n,before);
+    const narrow=(await db.query('select public.sp_analytics_report($1,$2,$3) as r',[admin,new Date(Date.now()-30*60000).toISOString(),to])).rows[0].r;
+    assert.equal(narrow.coverage.excluded_test_sessions,0);assert.equal(narrow.totals.sessions,0);
+  }finally{await db.close();}
+});
+
 test('histórico recupera vendas anteriores, deduplica webhooks e não cria sessões nem atribuição',async()=>{
   const db=new PGlite();
   try{
