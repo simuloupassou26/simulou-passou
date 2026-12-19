@@ -325,9 +325,23 @@ begin
     raise exception 'Invalid analytics range' using errcode='22023';
   end if;
 
-  with scoped as (
-    select * from simulou_passou_private.analytics_events
+  -- A marker anywhere in a session excludes its full journey, even outside this range.
+  with internal_test_sessions as (
+    select session_id from simulou_passou_private.analytics_events
+    where utm_campaign ~ '^validacao-(painel|rastreamento|gtm)-[0-9]{8}$'
+    union
+    select session_id from simulou_passou_private.analytics_attribution
+    where utm_campaign ~ '^validacao-(painel|rastreamento|gtm)-[0-9]{8}$'
+  ), internal_test_orders as (
+    select a.order_id from simulou_passou_private.analytics_attribution a
+    join internal_test_sessions t using(session_id)
+    union
+    select e.order_id from simulou_passou_private.analytics_events e
+    join internal_test_sessions t using(session_id) where e.order_id is not null
+  ), scoped as (
+    select e.* from simulou_passou_private.analytics_events e
     where occurred_at>=p_from and occurred_at<p_to
+      and not exists(select 1 from internal_test_sessions t where t.session_id=e.session_id)
   ), external_reports as (
     select * from simulou_passou_private.analytics_external_reports
     where period_from>=(p_from at time zone 'America/Sao_Paulo')::date
@@ -354,6 +368,7 @@ begin
     left join purchase_dates e on e.order_id=o.id
     left join simulou_passou_private.analytics_attribution a on a.order_id=o.id
     where o.provider_mode='production'
+      and not exists(select 1 from internal_test_orders t where t.order_id=o.id)
   ), sales_rows as (
     select h.*,exists(select 1 from scoped s where s.session_id=h.session_id and s.event_name='page_view') as linked_visit
     from order_history h where h.paid_at>=p_from and h.paid_at<p_to
@@ -452,11 +467,18 @@ begin
       'refunds',(select count(*) from order_history where refunded_at>=p_from and refunded_at<p_to)
     ),
     'coverage',jsonb_build_object(
-      'first_event_at',(select min(occurred_at) from simulou_passou_private.analytics_events where event_name='page_view'),
-      'last_event_at',(select max(occurred_at) from simulou_passou_private.analytics_events where event_name='page_view'),
+      'first_event_at',(select min(e.occurred_at) from simulou_passou_private.analytics_events e where e.event_name='page_view'
+        and not exists(select 1 from internal_test_sessions t where t.session_id=e.session_id)),
+      'last_event_at',(select max(e.occurred_at) from simulou_passou_private.analytics_events e where e.event_name='page_view'
+        and not exists(select 1 from internal_test_sessions t where t.session_id=e.session_id)),
       'page_views',(select count(*) from scoped where event_name='page_view'),
       'landing_page_views',(select count(*) from scoped where event_name='page_view' and path='/'),
-      'validation_sessions',(select count(distinct session_id) from scoped where utm_campaign in ('validacao-painel-20261216','validacao-rastreamento-20261217')),
+      'test_filter_applied',true,
+      'validation_sessions',0,
+      'excluded_test_sessions',(select count(distinct e.session_id) from simulou_passou_private.analytics_events e
+        join internal_test_sessions t using(session_id) where e.event_name='page_view' and e.occurred_at>=p_from and e.occurred_at<p_to),
+      'excluded_test_page_views',(select count(*) from simulou_passou_private.analytics_events e
+        join internal_test_sessions t using(session_id) where e.event_name='page_view' and e.occurred_at>=p_from and e.occurred_at<p_to),
       'external_history_imported',exists(select 1 from external_reports)
     ),
     'external_reports',coalesce((select jsonb_agg(to_jsonb(x) order by x.period_to desc,x.observed_at desc) from external_reports x),'[]'::jsonb),
